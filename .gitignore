@@ -1,0 +1,21 @@
+# Build output
+.gradle/
+.kotlin/
+build/
+app/build/
+*.apk
+*.aab
+
+# Machine-specific
+local.properties
+.idea/
+*.iml
+.DS_Store
+
+# Signing key and its passwords: never commit these
+keystore.properties
+*.jks
+*.keystore
+
+# Scratch
+design.png

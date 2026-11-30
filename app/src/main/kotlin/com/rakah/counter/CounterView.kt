@@ -1,0 +1,312 @@
+package com.rakah.counter
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.os.SystemClock
+import android.view.View
+import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.random.Random
+
+/** Background and number colors are matched per theme. */
+data class Theme(val bg: Int, val number: Int, val label: Int)
+
+val THEMES = listOf(
+    Theme(Color.rgb(4, 8, 20), Color.rgb(48, 78, 135), Color.rgb(26, 40, 70)),     // night blue
+    Theme(Color.rgb(9, 9, 10), Color.rgb(78, 78, 80), Color.rgb(40, 40, 42)),      // charcoal
+    Theme(Color.rgb(12, 5, 20), Color.rgb(98, 70, 140), Color.rgb(50, 36, 72)),    // purple
+    Theme(Color.rgb(18, 4, 6), Color.rgb(125, 45, 52), Color.rgb(64, 22, 26)),     // maroon
+    Theme(Color.rgb(9, 6, 2), Color.rgb(120, 84, 26), Color.rgb(62, 43, 13)),      // amber
+)
+
+private const val ARABIC_DIGITS = "٠١٢٣٤٥٦٧٨٩"
+fun arabicNumber(n: Int) = n.toString().map { ARABIC_DIGITS[it - '0'] }.joinToString("")
+
+fun withAlpha(color: Int, a: Float) = Color.argb((a * 255).toInt().coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+
+class CounterView(context: Context) : View(context) {
+
+    var tracker: SujoodTracker? = null
+    var prayer = Prayer.ISHA
+    var theme = THEMES[0]
+        set(v) { field = v; shaders = null; invalidate() }
+    var debug = false
+    var status = ""
+    var debugInfo = ""
+    var brightness = 0.1f
+    var sliderActive = false
+
+    private val quranFont = runCatching { Typeface.createFromAsset(context.assets, "fonts/AmiriQuran.ttf") }.getOrNull() ?: Typeface.SERIF
+    private val thuluthFont = runCatching { Typeface.createFromAsset(context.assets, "fonts/LaylaThuluth.ttf") }.getOrNull() ?: quranFont
+
+    // ---------------- background ----------------
+    private var ink: Bitmap? = null
+    private var inkAlpha = 0f                 // fades the pattern in once it is ready
+    private val builder = Executors.newSingleThreadExecutor()
+    private var builtFor = 0 to 0
+    private var driftX = 0f
+    private var lastFrame = 0L
+    private val inkPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val dimPaint = Paint()
+    private var shaders: Pair<Shader, Shader>? = null
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        shaders = null
+        if (w <= 0 || h <= 0 || builtFor == w to h) return
+        builtFor = w to h
+        val dir = context.filesDir
+        builder.execute {
+            val bmp = PatternBuilder.inkBitmap(dir, w, h, thuluthFont)
+            post { ink = bmp; inkAlpha = 0f; invalidate() }
+        }
+    }
+
+    private fun zoneShaders(w: Float, h: Float): Pair<Shader, Shader> {
+        val bg = theme.bg
+        val top = LinearGradient(0f, 0f, 0f, h * Design.TOP_ZONE,
+            intArrayOf(withAlpha(bg, Design.TOP_DIM), withAlpha(bg, Design.TOP_DIM), withAlpha(bg, 0f)),
+            floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP)
+        val y0 = h * (1 - Design.BOTTOM_ZONE)
+        val bottom = LinearGradient(0f, y0, 0f, h,
+            intArrayOf(withAlpha(bg, 0f), withAlpha(bg, Design.BOTTOM_DIM), withAlpha(bg, Design.BOTTOM_DIM)),
+            floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
+        return top to bottom
+    }
+
+    // ---------------- number + particles ----------------
+    private val numberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = quranFont }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = quranFont }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+    private val blurCache = HashMap<Int, BlurMaskFilter>()
+
+    private var shownNumber = -1
+    private var oldNumber = -1
+    private var animStart = -1L
+    private var outP = FloatArray(0)          // per particle: x0, y0, x1, y1, size, delay
+    private var inP = FloatArray(0)
+    private val buckets = Array(8 * 3) { FloatArray(Design.PARTICLES * 4) }
+    private val bucketCount = IntArray(8 * 3)
+
+    private fun numberSize() = height * 0.44f
+    private val numBounds = android.graphics.Rect()
+    /** Baseline that puts the digit's actual ink centered at mid-screen. */
+    private fun numberBaseline(n: Int): Float {
+        numberPaint.textSize = numberSize()
+        val s = arabicNumber(n)
+        numberPaint.getTextBounds(s, 0, s.length, numBounds)
+        return height * 0.5f - numBounds.exactCenterY()
+    }
+
+    /** Random points inside the number's shape, in screen coordinates. */
+    private fun glyphPoints(n: Int, count: Int): FloatArray {
+        val w = width; val size = numberSize()
+        val top = (height * 0.5f - size).toInt().coerceAtLeast(0)
+        val bandH = (size * 2).toInt().coerceAtMost(height - top)
+        val bmp = Bitmap.createBitmap(w, bandH, Bitmap.Config.ALPHA_8)
+        val c = Canvas(bmp)
+        numberPaint.textSize = size; numberPaint.maskFilter = null; numberPaint.alpha = 255
+        c.drawText(arabicNumber(n), w / 2f, numberBaseline(n) - top, numberPaint)
+        val rb = bmp.rowBytes
+        val buf = ByteArray(rb * bandH); bmp.copyPixelsToBuffer(ByteBuffer.wrap(buf)); bmp.recycle()
+        val inside = ArrayList<Int>()
+        var y = 0
+        while (y < bandH) { var x = 0; while (x < w) { if ((buf[y * rb + x].toInt() and 0xFF) > 128) inside.add(y * w + x); x += 2 }; y += 2 }
+        val out = FloatArray(count * 2)
+        if (inside.isEmpty()) return out
+        for (i in 0 until count) {
+            val v = inside[Random.nextInt(inside.size)]
+            out[i * 2] = (v % w) + Random.nextFloat() * 2
+            out[i * 2 + 1] = (v / w) + top + Random.nextFloat() * 2
+        }
+        return out
+    }
+
+    private fun startTransition(from: Int, to: Int) {
+        val n = Design.PARTICLES
+        val u = width / 1080f
+        val a = glyphPoints(from, n); val b = glyphPoints(to, n)
+        outP = FloatArray(n * 6); inP = FloatArray(n * 6)
+        for (i in 0 until n) {
+            var ang = Random.nextFloat() * 6.2832f
+            var d = (60 + Random.nextFloat() * 260) * u
+            val o = i * 6
+            outP[o] = a[i * 2]; outP[o + 1] = a[i * 2 + 1]
+            outP[o + 2] = a[i * 2] + cos(ang) * d; outP[o + 3] = a[i * 2 + 1] + sin(ang) * d - 80 * u
+            outP[o + 4] = 0.4f + Random.nextFloat() * Random.nextFloat() * Design.PARTICLE_SIZE * 2
+            outP[o + 5] = Random.nextFloat() * 0.15f
+            ang = Random.nextFloat() * 6.2832f
+            d = (150 + Random.nextFloat() * 450) * u
+            inP[o] = b[i * 2] + cos(ang) * d; inP[o + 1] = b[i * 2 + 1] + sin(ang) * d
+            inP[o + 2] = b[i * 2]; inP[o + 3] = b[i * 2 + 1]
+            inP[o + 4] = 0.4f + Random.nextFloat() * Random.nextFloat() * Design.PARTICLE_SIZE * 2
+            inP[o + 5] = Random.nextFloat() * 0.25f
+        }
+        oldNumber = from
+        animStart = SystemClock.uptimeMillis()
+    }
+
+    private fun blur(r: Float): BlurMaskFilter? {
+        val k = r.toInt(); if (k < 1) return null
+        return blurCache.getOrPut(k) { BlurMaskFilter(k.toFloat(), BlurMaskFilter.Blur.NORMAL) }
+    }
+
+    private fun drawNumber(c: Canvas, n: Int, alpha: Float, blurPx: Float) {
+        if (alpha <= 0.01f) return
+        numberPaint.textSize = numberSize()
+        numberPaint.color = theme.number
+        numberPaint.alpha = (alpha * 255).toInt().coerceIn(0, 255)
+        numberPaint.maskFilter = blur(blurPx)
+        c.drawText(arabicNumber(n), width / 2f, numberBaseline(n), numberPaint)
+        numberPaint.maskFilter = null
+    }
+
+    private fun clamp01(t: Float) = t.coerceIn(0f, 1f)
+    private fun smooth(t: Float) = t * t * (3 - 2 * t)
+
+    private fun collect(arr: FloatArray, p: Float, start: Float, span: Float, outward: Boolean, u: Float) {
+        val n = arr.size / 6
+        for (i in 0 until n) {
+            val o = i * 6
+            val t = clamp01((p - start - arr[o + 5]) / span)
+            if (t <= 0f || t >= 1f) continue
+            val e = if (outward) 1 - (1 - t) * (1 - t) else 1 - (1 - t).pow(3)
+            val x = arr[o] + (arr[o + 2] - arr[o]) * e
+            val y = arr[o + 1] + (arr[o + 3] - arr[o + 1]) * e
+            val a = if (outward) (1 - t) * 0.9f
+                    else minOf(1f, t * 2.5f) * (if (t > 0.85f) (1 - t) / 0.15f else 1f) * 0.9f
+            val ab = (a * 7.99f).toInt().coerceIn(0, 7)
+            val s = arr[o + 4]
+            val sb = when { s < 1.2f -> 0; s < 2.4f -> 1; else -> 2 }
+            val k = ab * 3 + sb
+            val c = bucketCount[k]
+            if (c + 2 > buckets[k].size) continue
+            buckets[k][c] = x; buckets[k][c + 1] = y
+            bucketCount[k] = c + 2
+        }
+    }
+
+    private fun drawTransition(c: Canvas, p: Float) {
+        val u = width / 1080f
+        val outT = smooth(clamp01(p / 0.25f))
+        drawNumber(c, oldNumber, 1 - outT, 18 * u * outT)
+        bucketCount.fill(0)
+        collect(outP, p, 0f, 0.45f, true, u)
+        collect(inP, p, 0.2f, 0.55f, false, u)
+        dotPaint.color = theme.number
+        val sizes = floatArrayOf(0.8f * u, 1.8f * u, 3.0f * u)
+        for (k in buckets.indices) {
+            val cnt = bucketCount[k]; if (cnt == 0) continue
+            dotPaint.alpha = (((k / 3) + 0.5f) / 8f * 255).toInt()
+            dotPaint.strokeWidth = maxOf(1f, sizes[k % 3] * 1.5f)
+            c.drawPoints(buckets[k], 0, cnt, dotPaint)
+        }
+        val inT = smooth(clamp01((p - 0.75f) / 0.25f))
+        drawNumber(c, shownNumber, inT, 14 * u * (1 - inT))
+    }
+
+    // ---------------- draw ----------------
+    val sliderTop get() = height * 0.88f
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        val t = tracker ?: return
+        if (w <= 0 || h <= 0) return
+        val now = SystemClock.uptimeMillis()
+        val dt = if (lastFrame == 0L) 0f else minOf(0.1f, (now - lastFrame) / 1000f)
+        lastFrame = now
+
+        canvas.drawColor(theme.bg)
+        ink?.let { bmp ->
+            driftX = (driftX + Design.DRIFT * (w / 1080f) * dt) % w
+            inkAlpha = minOf(1f, inkAlpha + dt / 1.5f)
+            inkPaint.color = theme.number
+            inkPaint.alpha = (Design.FILLER_OPACITY * inkAlpha).toInt()
+            canvas.drawBitmap(bmp, -driftX, 0f, inkPaint)
+            canvas.drawBitmap(bmp, w - driftX, 0f, inkPaint)
+        }
+        val sh = shaders ?: zoneShaders(w, h).also { shaders = it }
+        dimPaint.shader = sh.first; canvas.drawRect(0f, 0f, w, h * Design.TOP_ZONE, dimPaint)
+        dimPaint.shader = sh.second; canvas.drawRect(0f, h * (1 - Design.BOTTOM_ZONE), w, h, dimPaint)
+
+        // number (particles when it changes)
+        val n = t.displayRakah
+        if (n != shownNumber) {
+            val from = shownNumber
+            shownNumber = n
+            if (from >= 0) startTransition(from, n)
+        }
+        val p = (now - animStart) / Design.DURATION_MS.toFloat()
+        if (animStart > 0 && p < 1f) drawTransition(canvas, p) else drawNumber(canvas, shownNumber, 1f, 0f)
+
+        labelPaint.color = theme.label
+        labelPaint.textSize = h * 0.06f
+        canvas.drawText(prayer.label, w / 2, h * 0.13f, labelPaint)
+        if (t.done) { dotPaint.color = theme.label; dotPaint.strokeWidth = h * 0.012f; canvas.drawPoint(w / 2, h * 0.72f, dotPaint) }
+        if (status.isNotEmpty()) {
+            labelPaint.textSize = h * 0.026f
+            canvas.drawText(status, w / 2, h * 0.85f, labelPaint)
+        }
+
+        drawSlider(canvas, w, h)
+        if (debug) drawDebug(canvas, t, w, h)
+        postInvalidateOnAnimation()       // the background is always gently moving
+    }
+
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+
+    private fun drawSlider(canvas: Canvas, w: Float, h: Float) {
+        val y = h * 0.94f
+        val left = w * 0.2f; val right = w * 0.8f
+        linePaint.color = theme.label
+        linePaint.alpha = if (sliderActive) 255 else 150
+        linePaint.strokeWidth = h * 0.003f
+        canvas.drawLine(left, y, right, y, linePaint)
+        linePaint.color = theme.number
+        linePaint.alpha = if (sliderActive) 255 else 170
+        canvas.drawCircle(left + (right - left) * brightness, y, h * (if (sliderActive) 0.012f else 0.008f), linePaint)
+    }
+
+    fun sliderValueAt(x: Float): Float = ((x - width * 0.2f) / (width * 0.6f)).coerceIn(0f, 1f)
+
+    private val debugPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(170, 170, 170); typeface = Typeface.MONOSPACE }
+
+    private fun drawDebug(canvas: Canvas, t: SujoodTracker, w: Float, h: Float) {
+        debugPaint.textSize = h * 0.022f
+        val lines = listOf(
+            "TEST MODE (double-tap to exit)",
+            "state ${t.state}  sujood ${t.sujoodCount}  armed ${t.armed}",
+            "view %.2f  face %.3f  stood ${t.confirmedRakahs}".format(t.view, t.face),
+            "sitting ${t.sittingNow}  watch ${t.watchingSit}",
+            "blocked below %.2f  (vol +/-)".format(t.blockedBelow),
+            debugInfo,
+        )
+        var y = h * 0.2f
+        for (l in lines) { canvas.drawText(l, w * 0.05f, y, debugPaint); y += debugPaint.textSize * 1.3f }
+        val top = h * 0.62f; val bottom = h * 0.76f; val left = w * 0.05f; val right = w * 0.95f
+        fun yOf(r: Float) = bottom - r.coerceIn(0f, 1f) * (bottom - top)
+        linePaint.strokeWidth = 3f; linePaint.alpha = 255
+        linePaint.color = Color.rgb(160, 40, 40)
+        canvas.drawLine(left, yOf(t.blockedBelow), right, yOf(t.blockedBelow), linePaint)
+        linePaint.color = Color.rgb(150, 110, 30)
+        canvas.drawLine(left, yOf(t.clearAbove), right, yOf(t.clearAbove), linePaint)
+        linePaint.color = Color.rgb(200, 200, 200)
+        val n = t.history.size
+        val step = (right - left) / (n - 1)
+        for (i in 1 until n) {
+            val a = t.history[(t.historyPos + i - 1) % n]; val b = t.history[(t.historyPos + i) % n]
+            canvas.drawLine(left + (i - 1) * step, yOf(a), left + i * step, yOf(b), linePaint)
+        }
+    }
+
+    override fun onDetachedFromWindow() { super.onDetachedFromWindow(); builder.shutdown() }
+}

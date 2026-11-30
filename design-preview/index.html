@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rak'ah design preview</title>
+<style>
+  @font-face { font-family: "AmiriQuran"; src: url("fonts/AmiriQuran.ttf"); }
+  @font-face { font-family: "LaylaThuluth"; src: url("fonts/LaylaThuluth.ttf"); }
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #161618; color: #ddd; font: 14px system-ui, sans-serif;
+         display: flex; gap: 28px; padding: 24px; align-items: flex-start; }
+  .phone { width: 360px; height: 800px; border-radius: 34px; overflow: hidden; flex: none; position: relative;
+           box-shadow: 0 0 0 10px #2a2a2e, 0 20px 60px #000a; }
+  canvas { display: block; width: 360px; height: 800px; }
+  #busy { position: absolute; inset: auto 0 40px 0; text-align: center; color: #888; display: none; }
+  .panel { width: 380px; display: flex; flex-direction: column; gap: 10px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: #888; margin: 8px 0 0; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { background: #2a2a30; color: #eee; border: 1px solid #3a3a44; border-radius: 8px;
+           padding: 7px 12px; font: inherit; cursor: pointer; }
+  button:hover { background: #34343c; }
+  button.on { border-color: #8a7bd0; }
+  label { display: grid; grid-template-columns: 170px 1fr 48px; align-items: center; gap: 8px; }
+  input[type=range] { width: 100%; }
+  .val { text-align: right; color: #aaa; font-variant-numeric: tabular-nums; }
+  .swatch { width: 26px; height: 26px; border-radius: 50%; padding: 0; }
+  .hint { color: #888; font-size: 12px; }
+
+  /* ---- Adhkar sheet (over the blurred pattern) ---- */
+  #adhkar { position: absolute; inset: 0; direction: rtl; font-family: AmiriQuran, serif;
+            backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+            opacity: 0; pointer-events: none; transition: opacity .6s ease, filter .6s ease;
+            filter: blur(6px); overflow-y: auto; scrollbar-width: none; }
+  #adhkar.open { opacity: 1; pointer-events: auto; filter: blur(0); }
+  #adhkar .inner { padding: 70px 22px 60px; }
+  #adhkar .title { text-align: center; font-size: 30px; margin-bottom: 4px; }
+  #adhkar .sub { text-align: center; font-size: 15px; opacity: .7; margin-bottom: 22px; }
+  .dhikr { display: flex; align-items: center; gap: 12px; padding: 12px 4px;
+           border-bottom: 1px solid var(--line); cursor: pointer; transition: opacity .4s; }
+  .dhikr .txt { flex: 1; font-size: 19px; line-height: 1.9; }
+  .dhikr .note { display: block; font-size: 13px; opacity: .65; line-height: 1.5; }
+  .dhikr .count { flex: none; min-width: 38px; height: 38px; border-radius: 19px; display: grid;
+                  place-items: center; font-size: 19px; border: 1px solid var(--line);
+                  line-height: 1; padding-bottom: 7px; box-sizing: border-box; }  /* Amiri digits sit low: lift to optical center */
+  .dhikr.done { opacity: .3; }
+  #closeAdhkar { position: absolute; top: 22px; left: 18px; font-size: 22px; background: none;
+                 border: none; color: inherit; opacity: .6; }
+</style>
+</head>
+<body>
+<div class="phone"><canvas id="c"></canvas><div id="busy">arranging letters…</div>
+  <div id="adhkar"><button id="closeAdhkar" title="close">✕</button><div class="inner" id="adhkarList"></div></div>
+</div>
+
+<div class="panel">
+  <h2>Number</h2>
+  <div class="row">
+    <button id="next">Next rak'ah ▶</button>
+    <button id="reset">Reset to ١</button>
+    <button id="prayer">Change prayer</button>
+    <button id="finish">Finish prayer</button>
+  </div>
+  <div class="hint">After the last rak'ah, tap the phone screen to open the Adhkar. Tap a dhikr to count it down.</div>
+  <div id="numControls"></div>
+
+  <h2>Theme</h2>
+  <div class="row" id="themes"></div>
+
+  <h2>Pattern</h2>
+  <div id="controls"></div>
+  <div class="row">
+    <button id="reseed">Shuffle layout</button>
+    <button id="boost">Show pattern clearly: on</button>
+    <button id="parallax">Parallax: off</button>
+  </div>
+  <div class="hint" id="stats"></div>
+</div>
+
+<script>
+// ================= values shared with the app =================
+const THEMES = [
+  { name: "Night blue", bg: [4, 8, 20],   number: [48, 78, 135],  label: [26, 40, 70] },
+  { name: "Charcoal",   bg: [9, 9, 10],   number: [78, 78, 80],   label: [40, 40, 42] },
+  { name: "Purple",     bg: [12, 5, 20],  number: [98, 70, 140],  label: [50, 36, 72] },
+  { name: "Maroon",     bg: [18, 4, 6],   number: [125, 45, 52],  label: [64, 22, 26] },
+  { name: "Amber",      bg: [9, 6, 2],    number: [120, 84, 26],  label: [62, 43, 13] },
+];
+const PRAYERS = [["الفجر", 2], ["الظهر", 4], ["العصر", 4], ["المغرب", 3], ["العشاء", 4]];
+const DIGITS = "٠١٢٣٤٥٦٧٨٩";
+const arabic = n => String(n).split("").map(d => DIGITS[+d]).join("");
+const rgb = (c, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+
+// Pattern settings (defaults = what you picked last time)
+const P = {
+  bigMax:       { v: 0.76, min: 0.2,  max: 1.0, step: 0.01, label: "Biggest letter (× width)", layout: 1 },
+  bigMin:       { v: 0.58, min: 0.08, max: 1.0, step: 0.01, label: "Smallest big letter", layout: 1 },
+  fillMin:      { v: 0.02, min: 0.015,max: 0.1, step: 0.005,label: "Smallest filler", layout: 1 },
+  gap:          { v: 2,    min: 0,    max: 6,   step: 1,    label: "Gap (0 = touching)", layout: 1 },
+  tilt:         { v: 27,   min: 0,    max: 40,  step: 1,    label: "Tilt (±°)", layout: 1 },
+  harakatOnBig: { v: 0.5,  min: 0,    max: 1,   step: 0.05, label: "Harakat on letters", layout: 1 },
+  sameApart:    { v: 1.2,  min: 0,    max: 3,   step: 0.1,  label: "Same letters kept apart", layout: 1 },
+  opacity:      { v: 4,    min: 2,    max: 80,  step: 1,    label: "Letter strength" },
+  fillerOpacity:{ v: 16,   min: 2,    max: 80,  step: 1,    label: "Filler strength" },
+  topFade:      { v: 0.33, min: 0,    max: 0.6, step: 0.01, label: "Top zone (× height)", edge: 1 },
+  bottomZone:   { v: 0.25, min: 0,    max: 0.5, step: 0.01, label: "Bottom zone (× height)", edge: 1 },
+  edgeBlur:     { v: 15,   min: 0,    max: 50,  step: 1,    label: "Zone blur", edge: 1 },
+  topDim:       { v: 0.35, min: 0,    max: 1,   step: 0.05, label: "Top dim" },
+  bottomDim:    { v: 0.35, min: 0,    max: 1,   step: 0.05, label: "Bottom dim" },
+  depth:        { v: 0.35, min: 0,    max: 1,   step: 0.05, label: "Blurred (far) share", layout: 1 },
+  farBlur:      { v: 13,   min: 0,    max: 20,  step: 1,    label: "Far blur" },
+  drift:        { v: 6,    min: 0,    max: 40,  step: 1,    label: "Drift speed" },
+};
+const N = {
+  particles:    { v: 5000, min: 500,  max: 12000, step: 500, label: "Particles" },
+  pSize:        { v: 1.9,  min: 0.5,  max: 5,     step: 0.1, label: "Particle size" },
+  duration:     { v: 1400, min: 500,  max: 3000,  step: 50,  label: "Duration (ms)" },
+};
+const BIG = ["ب","ح","ع","م","ن","ه","و","ي","ص","ط","ل","ك","ق","س","ر","د","ف","ج","ا","لا","هـ","سـ","حـ","عـ"];
+const HARAKAT = ["َ", "ُ", "ِ", "ّ", "ْ", "ً", "ٌ", "ٍ"];
+const FILLERS = ["ﹶ","ﹸ","ﹺ","ﹼ","ﹾ","ﹰ","ﹲ","ﹴ",
+                 "ع","ح","ه","ط","ء","ص","م","۞","۩"];
+let seed = 11;
+let theme = THEMES[0], prayerIdx = 4, rakah = 1;
+let boost = true, parallax = false;
+
+function mulberry32(a) {
+  return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+}
+
+// ================= canvas =================
+const W = 360, H = 800, SCALE = 3;              // 1080 x 2400, like the phone
+const PW = W * SCALE, PH = H * SCALE;
+const cv = document.getElementById("c");
+cv.width = PW; cv.height = PH;
+const ctx = cv.getContext("2d");
+
+// ================= packed, seamlessly tiling pattern =================
+// Occupancy grid at 1/4 resolution, wrapping left/right so the pattern can drift
+// forever with no seam. Each glyph's real shape is tested: touching ok, overlapping not.
+const G = 4, GW = Math.ceil(PW / G), GH = Math.ceil(PH / G);
+const tmp = document.createElement("canvas");
+const tctx = tmp.getContext("2d", { willReadFrequently: true });
+let placements = null, layers = null;   // layers: [farCanvas, nearCanvas]
+
+function glyphMask(text, px, rot, gap) {
+  const s = px / G;
+  const r = Math.ceil(s * 1.6) + gap + 2, size = r * 2;
+  tmp.width = size; tmp.height = size;
+  tctx.clearRect(0, 0, size, size);
+  tctx.save(); tctx.translate(r, r); tctx.rotate(rot);
+  tctx.font = `${s}px LaylaThuluth`; tctx.textAlign = "center"; tctx.textBaseline = "middle";
+  tctx.fillStyle = "#fff"; tctx.fillText(text, 0, 0);
+  tctx.restore();
+  const a = tctx.getImageData(0, 0, size, size).data;
+  const on = new Uint8Array(size * size);
+  for (let i = 0; i < size * size; i++) if (a[i * 4 + 3] > 30) on[i] = 1;
+  const pts = [], halo = [];
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    if (on[y * size + x]) { pts.push(x - r, y - r); continue; }
+    if (gap > 0) {
+      let near = false;
+      for (let dy = -gap; dy <= gap && !near; dy++) for (let dx = -gap; dx <= gap; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx >= 0 && yy >= 0 && xx < size && yy < size && on[yy * size + xx]) { near = true; break; }
+      }
+      if (near) halo.push(x - r, y - r);
+    }
+  }
+  return { pts, halo };
+}
+
+const wrapX = x => ((x % GW) + GW) % GW;
+function tryPlace(occ, text, px, rot, cx, cy, gap) {
+  const { pts, halo } = glyphMask(text, px, rot, gap);
+  if (pts.length === 0) return false;
+  const gx = Math.round(cx / G), gy = Math.round(cy / G);
+  const test = arr => { for (let i = 0; i < arr.length; i += 2) {
+      const x = wrapX(gx + arr[i]), y = gy + arr[i + 1];
+      if (y >= 0 && y < GH && occ[y * GW + x]) return false; } return true; };
+  if (!test(pts) || !test(halo)) return false;
+  for (let i = 0; i < pts.length; i += 2) {
+    const x = wrapX(gx + pts[i]), y = gy + pts[i + 1];
+    if (y >= 0 && y < GH) occ[y * GW + x] = 1;
+  }
+  return true;
+}
+
+// Which letters are already close to (x, y)? Those can't be used again here.
+function lettersNear(out, x, y, px) {
+  const k = P.sameApart.v, used = new Set();
+  if (k <= 0) return used;
+  for (const p of out) {
+    let dx = Math.abs(p.x - x); dx = Math.min(dx, PW - dx);   // wraps around
+    const dy = p.y - y, lim = (p.px + px) * 0.5 * k;
+    if (dx < lim && Math.abs(dy) < lim && dx * dx + dy * dy < lim * lim) used.add(p.key);
+  }
+  return used;
+}
+
+function buildLayout() {
+  const rnd = mulberry32(seed);
+  const occ = new Uint8Array(GW * GH);
+  const out = [];
+  const gap = P.gap.v;
+  const tilt = () => (rnd() * 2 - 1) * P.tilt.v * Math.PI / 180;
+  const far = () => rnd() < P.depth.v;
+
+  // 1) big letters, largest first
+  const steps = 7;
+  for (let s = 0; s < steps; s++) {
+    const frac = P.bigMax.v + (P.bigMin.v - P.bigMax.v) * (s / (steps - 1));
+    const attempts = 40 + s * 40;
+    for (let i = 0; i < attempts; i++) {
+      const px = PW * frac * (0.9 + rnd() * 0.2);
+      const x = rnd() * PW, y = rnd() * PH, rot = tilt();
+      const near = lettersNear(out, x, y, px);
+      const pool = BIG.filter(l => !near.has(l));
+      if (!pool.length) continue;
+      const key = pool[Math.floor(rnd() * pool.length)];
+      const t = rnd() < P.harakatOnBig.v ? key + HARAKAT[Math.floor(rnd() * HARAKAT.length)] : key;
+      if (tryPlace(occ, t, px, rot, x, y, gap)) out.push({ t, key, px, rot, x, y, big: true, far: far() });
+    }
+  }
+  // 2) fillers into the remaining gaps, shrinking down to the smallest size
+  let frac = Math.min(P.bigMin.v * 0.6, 0.12);
+  const fgap = gap > 0 ? Math.max(1, gap - 1) : 0;
+  while (frac >= P.fillMin.v) {
+    const attempts = Math.round(300 * (0.12 / frac));
+    for (let i = 0; i < attempts; i++) {
+      const px = PW * frac * (0.85 + rnd() * 0.3);
+      const x = rnd() * PW, y = rnd() * PH, rot = tilt();
+      const near = lettersNear(out, x, y, px);
+      const pool = FILLERS.filter(l => !near.has(l));
+      if (!pool.length) continue;
+      const t = pool[Math.floor(rnd() * pool.length)];
+      if (tryPlace(occ, t, px, rot, x, y, fgap)) out.push({ t, key: t, px, rot, x, y, big: false, far: far() });
+    }
+    frac *= 0.8;
+  }
+  let filled = 0; for (const o of occ) filled += o;
+  document.getElementById("stats").textContent =
+    `${out.filter(p => p.big).length} letters + ${out.filter(p => !p.big).length} fillers · ` +
+    `ink covers ${(100 * filled / occ.length).toFixed(0)}% · ${out.filter(p => p.far).length} blurred (far)`;
+  return out;
+}
+
+function renderLayer(farLayer) {
+  const pc = document.createElement("canvas"); pc.width = PW; pc.height = PH;
+  const c = pc.getContext("2d");
+  c.textAlign = "center"; c.textBaseline = "middle";
+  for (const p of placements) {
+    if (p.far !== farLayer) continue;
+    let a = (p.big ? P.opacity.v : P.fillerOpacity.v) / 255;
+    if (boost) a = Math.min(1, a * 6);
+    if (farLayer) a *= 0.75;
+    c.font = `${p.px}px LaylaThuluth`;
+    c.fillStyle = rgb(theme.number, a);
+    c.filter = farLayer && P.farBlur.v > 0 ? `blur(${P.farBlur.v}px)` : "none";
+    for (const ox of [-PW, 0, PW]) {           // draw across the wrap edge too
+      if (p.x + ox < -p.px * 1.6 || p.x + ox > PW + p.px * 1.6) continue;
+      c.save(); c.translate(p.x + ox, p.y); c.rotate(p.rot); c.fillText(p.t, 0, 0); c.restore();
+    }
+  }
+  return pc;
+}
+
+// Blur zones: a vertical mask (1 = blurred) for the top and bottom zones. The mask only
+// depends on height, and the pattern only moves sideways, so each layer is split once
+// into a sharp part (outside the zones) and a blurred part (inside), then both drift.
+function zoneGradient(c) {
+  const g = c.createLinearGradient(0, 0, 0, PH);
+  const t = P.topFade.v, b = 1 - P.bottomZone.v;
+  const stops = [[0, 1]];
+  if (t > 0) stops.push([t * 0.35, 1], [t, 0]); else stops.push([0, 0]);
+  if (P.bottomZone.v > 0) stops.push([b, 0], [b + P.bottomZone.v * 0.5, 1], [1, 1]); else stops.push([1, 0]);
+  for (const [o, a] of stops) g.addColorStop(Math.min(1, Math.max(0, o)), `rgba(0,0,0,${a})`);
+  return g;
+}
+
+function splitLayer(layer) {
+  // wide copy so the blur wraps seamlessly across the left/right edge
+  const wide = document.createElement("canvas"); wide.width = PW * 3; wide.height = PH;
+  const wc = wide.getContext("2d");
+  for (let i = 0; i < 3; i++) wc.drawImage(layer, PW * i, 0);
+  const blurred = document.createElement("canvas"); blurred.width = PW; blurred.height = PH;
+  const bc = blurred.getContext("2d");
+  bc.filter = P.edgeBlur.v > 0 ? `blur(${P.edgeBlur.v}px)` : "none";
+  bc.drawImage(wide, -PW, 0);
+  bc.filter = "none";
+  bc.globalCompositeOperation = "destination-in";
+  bc.fillStyle = zoneGradient(bc); bc.fillRect(0, 0, PW, PH);
+
+  const sharp = document.createElement("canvas"); sharp.width = PW; sharp.height = PH;
+  const sc = sharp.getContext("2d");
+  sc.drawImage(layer, 0, 0);
+  sc.globalCompositeOperation = "destination-out";
+  sc.fillStyle = zoneGradient(sc); sc.fillRect(0, 0, PW, PH);
+  return [sharp, blurred];
+}
+
+function renderLayers() {
+  const far = renderLayer(true), near = renderLayer(false);
+  layers = [...splitLayer(far), ...splitLayer(near)];   // [farSharp, farBlur, nearSharp, nearBlur]
+}
+
+function rebuild() {
+  document.getElementById("busy").style.display = "block";
+  setTimeout(() => {
+    const t0 = performance.now();
+    placements = buildLayout();
+    renderLayers();
+    console.log("layout ms", Math.round(performance.now() - t0));
+    document.getElementById("busy").style.display = "none";
+  }, 30);
+}
+
+// ================= number: built from particles =================
+const NUM_SIZE = PH * 0.44, NUM_Y = PH * 0.5;
+let oldNum = -1, animStart = -1e9;
+let outP = null, inP = null;            // Float32Arrays: x0,y0,x1,y1,size,delay per particle
+const numCanvas = document.createElement("canvas");
+numCanvas.width = PW; numCanvas.height = PH;
+const nctx = numCanvas.getContext("2d", { willReadFrequently: true });
+
+function glyphPoints(n, count) {
+  nctx.clearRect(0, 0, PW, PH);
+  nctx.font = `${NUM_SIZE}px AmiriQuran`; nctx.textAlign = "center"; nctx.textBaseline = "middle";
+  nctx.fillStyle = "#fff"; nctx.fillText(arabic(n), PW / 2, NUM_Y);
+  const d = nctx.getImageData(0, 0, PW, PH).data;
+  const inside = [];
+  for (let y = 0; y < PH; y += 2) for (let x = 0; x < PW; x += 2) if (d[(y * PW + x) * 4 + 3] > 128) inside.push(x, y);
+  const pts = new Float32Array(count * 2);
+  const m = inside.length / 2;
+  for (let i = 0; i < count; i++) {
+    const j = Math.floor(Math.random() * m);
+    pts[i * 2] = inside[j * 2] + Math.random() * 2; pts[i * 2 + 1] = inside[j * 2 + 1] + Math.random() * 2;
+  }
+  return pts;
+}
+
+function startTransition(from, to) {
+  const n = N.particles.v;
+  const a = glyphPoints(from, n), b = glyphPoints(to, n);
+  outP = new Float32Array(n * 6); inP = new Float32Array(n * 6);
+  for (let i = 0; i < n; i++) {
+    // out: from the old number's shape, scatter outward and slightly up
+    let ang = Math.random() * Math.PI * 2, d = 60 + Math.random() * 260;
+    outP.set([a[i*2], a[i*2+1], a[i*2] + Math.cos(ang) * d, a[i*2+1] + Math.sin(ang) * d - 80,
+              0.4 + Math.random() * Math.random() * N.pSize.v * 2, Math.random() * 0.15], i * 6);
+    // in: from a wide cloud, converge exactly onto the new number's shape
+    ang = Math.random() * Math.PI * 2; d = 150 + Math.random() * 450;
+    inP.set([b[i*2] + Math.cos(ang) * d, b[i*2+1] + Math.sin(ang) * d, b[i*2], b[i*2+1],
+             0.4 + Math.random() * Math.random() * N.pSize.v * 2, Math.random() * 0.25], i * 6);
+  }
+  oldNum = from; animStart = performance.now();
+}
+
+const clamp01 = t => Math.max(0, Math.min(1, t));
+const smooth = t => t * t * (3 - 2 * t);
+
+function drawNumber(n, alpha, blur) {
+  if (alpha <= 0.01) return;
+  ctx.save();
+  ctx.font = `${NUM_SIZE}px AmiriQuran`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillStyle = rgb(theme.number, alpha);
+  if (blur > 0.3) ctx.filter = `blur(${blur}px)`;
+  ctx.fillText(arabic(n), PW / 2, NUM_Y);
+  ctx.restore();
+}
+
+function drawParticles(arr, p, start, span, outward) {
+  const n = arr.length / 6;
+  ctx.fillStyle = rgb(theme.number, 1);
+  for (let i = 0; i < n; i++) {
+    const o = i * 6;
+    const t = clamp01((p - start - arr[o + 5]) / span);
+    if (t <= 0 || t >= 1) continue;
+    const e = outward ? 1 - (1 - t) * (1 - t) : 1 - Math.pow(1 - t, 3);
+    const x = arr[o] + (arr[o + 2] - arr[o]) * e, y = arr[o + 1] + (arr[o + 3] - arr[o + 1]) * e;
+    ctx.globalAlpha = outward ? (1 - t) * 0.9 : Math.min(1, t * 2.5) * (t > 0.85 ? (1 - t) / 0.15 : 1) * 0.9;
+    const s = arr[o + 4];
+    ctx.fillRect(x - s / 2, y - s / 2, s, s);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawTransition(p) {
+  // 0.00–0.25 old number dissolves into its particles (solid shape fades fast)
+  // 0.00–0.55 those particles scatter and fade
+  // 0.20–0.90 a new cloud converges onto the new number's exact shape
+  // 0.75–1.00 the solid number condenses out of the particles (blur → sharp)
+  drawNumber(oldNum, 1 - smooth(clamp01(p / 0.25)), 18 * smooth(clamp01(p / 0.25)));
+  drawParticles(outP, p, 0, 0.45, true);
+  drawParticles(inP, p, 0.2, 0.55, false);
+  const c = smooth(clamp01((p - 0.75) / 0.25));
+  drawNumber(rakah, c, 14 * (1 - c));
+}
+
+// ================= frame =================
+let last = performance.now(), driftX = 0;
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  driftX = (driftX + P.drift.v * SCALE * dt) % PW;   // pixels per second, right → left
+
+  ctx.fillStyle = rgb(theme.bg); ctx.fillRect(0, 0, PW, PH);
+  if (layers) {
+    const farX = parallax ? driftX * 0.5 : driftX;
+    const offs = [farX, farX, driftX, driftX];
+    layers.forEach((layer, i) => {
+      ctx.drawImage(layer, -offs[i], 0); ctx.drawImage(layer, PW - offs[i], 0);
+    });
+  }
+  // soft dim over the blurred zones (not a full fade: the blurred letters still show through)
+  if (P.topFade.v > 0 && P.topDim.v > 0) {
+    const g = ctx.createLinearGradient(0, 0, 0, PH * P.topFade.v);
+    g.addColorStop(0, rgb(theme.bg, P.topDim.v)); g.addColorStop(0.35, rgb(theme.bg, P.topDim.v)); g.addColorStop(1, rgb(theme.bg, 0));
+    ctx.fillStyle = g; ctx.fillRect(0, 0, PW, PH * P.topFade.v);
+  }
+  if (P.bottomZone.v > 0 && P.bottomDim.v > 0) {
+    const y0 = PH * (1 - P.bottomZone.v);
+    const g = ctx.createLinearGradient(0, y0, 0, PH);
+    g.addColorStop(0, rgb(theme.bg, 0)); g.addColorStop(0.5, rgb(theme.bg, P.bottomDim.v)); g.addColorStop(1, rgb(theme.bg, P.bottomDim.v));
+    ctx.fillStyle = g; ctx.fillRect(0, y0, PW, PH - y0);
+  }
+
+  const p = (now - animStart) / N.duration.v;
+  if (p < 1 && oldNum >= 0) drawTransition(p); else drawNumber(rakah, 1, 0);
+
+  ctx.font = `${PH * 0.06}px AmiriQuran`;
+  ctx.textAlign = "center"; ctx.textBaseline = "alphabetic"; ctx.direction = "rtl";
+  ctx.fillStyle = rgb(theme.label);
+  ctx.fillText(PRAYERS[prayerIdx][0], PW / 2, PH * 0.13);
+  ctx.direction = "ltr";
+
+  const sy = PH * 0.94, left = PW * 0.2, right = PW * 0.8;
+  ctx.strokeStyle = rgb(theme.label, 0.6); ctx.lineWidth = PH * 0.003; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(left, sy); ctx.lineTo(right, sy); ctx.stroke();
+  ctx.fillStyle = rgb(theme.number, 0.67);
+  ctx.beginPath(); ctx.arc(left + (right - left) * 0.3, sy, PH * 0.008, 0, Math.PI * 2); ctx.fill();
+
+  requestAnimationFrame(frame);
+}
+
+// ================= controls =================
+function setRakah(n) { const from = rakah; rakah = n; startTransition(from, n); }
+document.getElementById("next").onclick = () => setRakah(rakah >= PRAYERS[prayerIdx][1] ? 1 : rakah + 1);
+document.getElementById("reset").onclick = () => setRakah(1);
+document.getElementById("prayer").onclick = () => { prayerIdx = (prayerIdx + 1) % PRAYERS.length; setRakah(1); };
+
+const themesEl = document.getElementById("themes");
+THEMES.forEach((t, i) => {
+  const b = document.createElement("button"); b.className = "swatch" + (i === 0 ? " on" : "");
+  b.title = t.name; b.style.background = `linear-gradient(135deg, ${rgb(t.bg)} 50%, ${rgb(t.number)} 50%)`;
+  b.onclick = () => { theme = t; if (placements) renderLayers();
+    themesEl.querySelectorAll("button").forEach(x => x.classList.remove("on")); b.classList.add("on"); };
+  themesEl.appendChild(b);
+});
+
+let pending = null;
+function addSliders(el, set, onChange) {
+  for (const [key, s] of Object.entries(set)) {
+    const l = document.createElement("label");
+    l.innerHTML = `<span>${s.label}</span><input type="range" min="${s.min}" max="${s.max}" step="${s.step}" value="${s.v}"><span class="val">${s.v}</span>`;
+    const input = l.querySelector("input"), val = l.querySelector(".val");
+    input.oninput = () => { s.v = +input.value; val.textContent = s.v; onChange(s); };
+    el.appendChild(l);
+  }
+}
+addSliders(document.getElementById("controls"), P, s => {
+  if (s.layout) { clearTimeout(pending); pending = setTimeout(rebuild, 350); }
+  else if (s.edge || s === P.opacity || s === P.fillerOpacity || s === P.farBlur) {
+    clearTimeout(pending); pending = setTimeout(() => { if (placements) renderLayers(); }, 150); }
+});
+addSliders(document.getElementById("numControls"), N, () => {});
+
+document.getElementById("reseed").onclick = () => { seed = Math.floor(Math.random() * 100000); rebuild(); };
+document.getElementById("boost").onclick = e => {
+  boost = !boost; e.target.textContent = "Show pattern clearly: " + (boost ? "on" : "off");
+  if (placements) renderLayers();
+};
+document.getElementById("parallax").onclick = e => {
+  parallax = !parallax; e.target.textContent = "Parallax: " + (parallax ? "on" : "off");
+};
+
+// ================= Adhkar after the prayer =================
+// Summarized adhkar after the fard prayer. [text, count, note]; `fm` = Fajr & Maghrib only.
+const ADHKAR = [
+  ["أَسْتَغْفِرُ اللهَ", 3],
+  ["اللَّهُمَّ أَنْتَ السَّلَامُ وَمِنْكَ السَّلَامُ، تَبَارَكْتَ يَا ذَا الْجَلَالِ وَالْإِكْرَامِ", 1],
+  ["لَا إِلَٰهَ إِلَّا اللهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ وَهُوَ عَلَىٰ كُلِّ شَيْءٍ قَدِيرٌ، اللَّهُمَّ لَا مَانِعَ لِمَا أَعْطَيْتَ، وَلَا مُعْطِيَ لِمَا مَنَعْتَ، وَلَا يَنْفَعُ ذَا الْجَدِّ مِنْكَ الْجَدُّ", 1],
+  ["سُبْحَانَ اللهِ", 33],
+  ["الْحَمْدُ لِلَّهِ", 33],
+  ["اللهُ أَكْبَرُ", 33],
+  ["لَا إِلَٰهَ إِلَّا اللهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ وَهُوَ عَلَىٰ كُلِّ شَيْءٍ قَدِيرٌ", 1, "تَمَامُ الْمِائَةِ"],
+  ["آيَةُ الْكُرْسِيِّ", 1],
+  ["الْإِخْلَاصُ، الْفَلَقُ، النَّاسُ", 1, null, 3],
+  ["لَا إِلَٰهَ إِلَّا اللهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ، يُحْيِي وَيُمِيتُ، وَهُوَ عَلَىٰ كُلِّ شَيْءٍ قَدِيرٌ", 10, "بَعْدَ الْفَجْرِ وَالْمَغْرِبِ", null, "fm"],
+];
+const adhkarEl = document.getElementById("adhkar");
+function openAdhkar() {
+  const fm = prayerIdx === 0 || prayerIdx === 3;     // Fajr or Maghrib
+  const t = theme, list = document.getElementById("adhkarList");
+  adhkarEl.style.color = rgb(t.number.map(v => Math.min(255, v * 1.6)));
+  adhkarEl.style.background = rgb(t.bg, 0.55);
+  adhkarEl.style.setProperty("--line", rgb(t.number, 0.25));
+  list.innerHTML = `<div class="title">أَذْكَارُ الصَّلَاةِ</div><div class="sub">${PRAYERS[prayerIdx][0]}</div>`;
+  for (const [text, count, note, fmCount, only] of ADHKAR) {
+    if (only === "fm" && !fm) continue;
+    let left = fm && fmCount ? fmCount : count;
+    const row = document.createElement("div"); row.className = "dhikr";
+    row.innerHTML = `<div class="txt">${text}${note ? `<span class="note">${note}</span>` : ""}</div><div class="count">${arabic(left)}</div>`;
+    row.onclick = () => {
+      if (left === 0) return;
+      left--; row.querySelector(".count").textContent = arabic(left);
+      if (left === 0) row.classList.add("done");
+    };
+    list.appendChild(row);
+  }
+  adhkarEl.scrollTop = 0;
+  adhkarEl.classList.add("open");
+}
+document.getElementById("closeAdhkar").onclick = () => adhkarEl.classList.remove("open");
+document.getElementById("finish").onclick = () => { if (rakah !== PRAYERS[prayerIdx][1]) setRakah(PRAYERS[prayerIdx][1]); };
+cv.onclick = () => { if (rakah === PRAYERS[prayerIdx][1]) openAdhkar(); };
+
+window.currentSettings = () => ({
+  ...Object.fromEntries(Object.entries(P).map(([k, s]) => [k, s.v])),
+  ...Object.fromEntries(Object.entries(N).map(([k, s]) => [k, s.v])),
+  seed, parallax });
+
+Promise.all([document.fonts.load("40px AmiriQuran"), document.fonts.load("40px LaylaThuluth")]).then(() => {
+  rebuild();
+  requestAnimationFrame(frame);
+});
+</script>
+</body>
+</html>
