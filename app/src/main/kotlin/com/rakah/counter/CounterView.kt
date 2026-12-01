@@ -252,13 +252,17 @@ class CounterView(context: Context) : View(context) {
         labelPaint.color = theme.label
         labelPaint.textSize = h * 0.06f
         canvas.drawText(prayer.label, w / 2, h * 0.13f, labelPaint)
-        if (t.done) { dotPaint.color = theme.label; dotPaint.strokeWidth = h * 0.012f; canvas.drawPoint(w / 2, h * 0.72f, dotPaint) }
+        if (t.inTashahhud || t.done) {   // sitting for tashahhud: say so under the number
+            labelPaint.textSize = h * 0.045f
+            canvas.drawText("التشهد", w / 2, h * 0.76f, labelPaint)
+        }
         if (status.isNotEmpty()) {
             labelPaint.textSize = h * 0.026f
             canvas.drawText(status, w / 2, h * 0.85f, labelPaint)
         }
 
         drawSlider(canvas, w, h)
+        drawEdgeGlow(canvas, w, h, t)
         if (recording) {   // small dim red dot: this test build is recording
             dotPaint.color = Color.rgb(110, 20, 20); dotPaint.strokeWidth = h * 0.008f
             canvas.drawPoint(w * 0.06f, h * 0.035f, dotPaint)
@@ -268,6 +272,64 @@ class CounterView(context: Context) : View(context) {
     }
 
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+
+    // ---------------- edge glow: calibration status ----------------
+    // Not ready (waiting to lie flat / for you to stand clear / measuring): a soft red glow
+    // that slowly waves around the edges. Ready: one gentle green pulse, then nothing.
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND
+    }
+    private val glowPath = android.graphics.Path()
+    private var readyFlashAt = -1L
+    private val glowStart = SystemClock.uptimeMillis()
+
+    fun flashReady() { readyFlashAt = SystemClock.uptimeMillis() }
+
+    private fun drawEdgeGlow(c: Canvas, w: Float, h: Float, t: SujoodTracker) {
+        val now = SystemClock.uptimeMillis()
+        val secs = (now - glowStart) / 1000f
+        if (t.phase != SujoodTracker.Phase.READY) {
+            val breathe = 0.55f + 0.45f * kotlin.math.sin(secs * 1.6f)          // slow breathing
+            glowEdges(c, w, h, Color.rgb(190, 45, 45), 0.22f + 0.18f * breathe, wave = true, secs = secs)
+        } else if (readyFlashAt > 0) {
+            val p = (now - readyFlashAt) / 1600f
+            if (p in 0f..1f) {
+                val a = kotlin.math.sin(p * Math.PI.toFloat())                   // fade in, then out, once
+                glowEdges(c, w, h, Color.rgb(60, 190, 100), 0.55f * a, wave = false, secs = secs)
+            }
+        }
+    }
+
+    private fun glowEdges(c: Canvas, w: Float, h: Float, color: Int, alpha: Float, wave: Boolean, secs: Float) {
+        if (alpha <= 0.01f) return
+        val m = w * 0.015f                                   // glow sits just inside the edge
+        val amp = if (wave) w * 0.012f else 0f
+        val per = 2 * (w + h)
+        val steps = 220
+        glowPath.reset()
+        for (i in 0..steps) {
+            val s = per * i / steps
+            // point on the rectangle and its inward normal
+            val (x, y, nx, ny) = when {
+                s < w -> floatArrayOf(s, m, 0f, 1f)
+                s < w + h -> floatArrayOf(w - m, s - w, -1f, 0f)
+                s < 2 * w + h -> floatArrayOf(w - (s - w - h), h - m, 0f, -1f)
+                else -> floatArrayOf(m, h - (s - 2 * w - h), 1f, 0f)
+            }.let { listOf(it[0], it[1], it[2], it[3]) }
+            val off = amp * kotlin.math.sin(s / (w * 0.22f) * 6.2832f - secs * 2.2f)
+            val px = x + nx * off; val py = y + ny * off
+            if (i == 0) glowPath.moveTo(px, py) else glowPath.lineTo(px, py)
+        }
+        glowPath.close()
+        // wide soft halo + thinner brighter core
+        glowPaint.color = color; glowPaint.alpha = (alpha * 255).toInt().coerceIn(0, 255)
+        glowPaint.strokeWidth = w * 0.06f; glowPaint.maskFilter = blur(w * 0.045f)
+        c.drawPath(glowPath, glowPaint)
+        glowPaint.alpha = (alpha * 0.8f * 255).toInt().coerceIn(0, 255)
+        glowPaint.strokeWidth = w * 0.012f; glowPaint.maskFilter = blur(w * 0.01f)
+        c.drawPath(glowPath, glowPaint)
+        glowPaint.maskFilter = null
+    }
 
     private fun drawSlider(canvas: Canvas, w: Float, h: Float) {
         val y = h * 0.94f

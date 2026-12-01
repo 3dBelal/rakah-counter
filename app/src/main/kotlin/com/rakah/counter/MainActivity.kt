@@ -329,7 +329,7 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
 
     override fun onCalibrated(standFace: Float, fromFace: Boolean) {
         recordEvent("calibrated face=%.3f%s view=%.2f sujood<%.2f".format(standFace, if (fromFace) "" else "(default)", tracker.standView, tracker.blockedBelow))
-        buzz(longArrayOf(0, 15))   // tiny tick: calibrated, counting from now
+        view.flashReady()          // one green pulse around the edges: calibrated, counting from now
     }
 
     override fun onUnexpectedSit() {
@@ -365,6 +365,7 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
         val mag = sqrt(x * x + y * y + z * z)
         val now = SystemClock.elapsedRealtime()
         val flat = z > 9.0f && abs(mag - 9.81f) < 0.8f
+        tracker.phoneFlat = flat && flatSince >= 0 && now - flatSince > 800   // settled flat for a moment
         if (flat) {
             movedSince = -1
             if (flatSince < 0) flatSince = now

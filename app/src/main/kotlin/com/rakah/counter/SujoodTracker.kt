@@ -62,8 +62,19 @@ class SujoodTracker {
     val currentRakah get() = minOf(completedRakahs + 1, expectedRakahs)
     /** Rak'ahs after which you were seen standing again (kept for the recordings). */
     var confirmedRakahs = 0; private set
-    /** Shown right away when you come up from the 2nd sujood. */
-    val displayRakah get() = currentRakah
+    /**
+     * Middle tashahhud: after rak'ah 2 of a 3- or 4-rak'ah prayer you sit, so the screen
+     * keeps ٢ (with "التشهد" under it) until you are seen standing, then shows ٣.
+     */
+    val inTashahhud get() = state == State.UP && completedRakahs == 2 && expectedRakahs > 2 && confirmedRakahs < 2
+    /** Shown right away when you come up from the 2nd sujood, except during the middle tashahhud. */
+    val displayRakah get() = if (inTashahhud) 2 else currentRakah
+
+    /** Set by the activity from the motion sensor: calibration only runs while the phone lies flat. */
+    var phoneFlat = false
+
+    enum class Phase { WAITING, CALIBRATING, READY }
+    val phase get() = when { armed -> Phase.READY; calibStart >= 0 -> Phase.CALIBRATING; else -> Phase.WAITING }
 
     /** Nothing is counted until you have stood clear of the phone and been calibrated. */
     var armed = false; private set
@@ -103,7 +114,8 @@ class SujoodTracker {
     }
 
     private fun isSitting() = face > 0f && face >= maxOf(standFace * sitRatio, sitMin)
-    private fun isStanding() = view > 0.75f && (face == 0f || face < standFace * 1.35f)
+    // Standing: view as open as when you calibrated, and no sitting-size face.
+    private fun isStanding() = view > maxOf(0.75f, standView * 0.92f) && (face == 0f || face < maxOf(standFace * 1.35f, sitMin))
 
     /** Test mode: nudge the sujood line by hand. */
     fun nudgeBlock(d: Float) { blockK = (blockK + d).coerceIn(0.3f, 0.95f); blockedBelow = standView * blockK }
@@ -127,7 +139,7 @@ class SujoodTracker {
         if (state == State.UP && confirmedRakahs < completedRakahs && !done) {
             if (isStanding()) {
                 if (standSince < 0) standSince = t
-                if (t - standSince >= 800) { confirmedRakahs = completedRakahs; standSince = -1 }
+                if (t - standSince >= 1000) { confirmedRakahs = completedRakahs; standSince = -1 }
             } else standSince = -1
         }
 
@@ -165,6 +177,7 @@ class SujoodTracker {
      */
     private fun calibrate(t: Long) {
         val clear = view > 0.75f
+        if (!phoneFlat) { calibStart = -1; clearSince = -1; calibFaces.clear(); calibViews.clear(); return }
         if (calibStart < 0) {
             if (clear) { if (clearSince < 0) clearSince = t; if (t - clearSince >= 1500) calibStart = t }
             else clearSince = -1
