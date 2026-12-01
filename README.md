@@ -1,8 +1,32 @@
-# ركعة · Rak'ah Counter
+<p align="center">
+  <img src="docs/logo.png" width="128" alt="Rak'ah app icon: a soft Arabic numeral one on black">
+</p>
 
-An Android app that keeps count of your rak'ahs while you pray, so you never lose track.
+<h1 align="center">ركعة · Rak'ah Counter</h1>
 
-Put the phone face-up on the floor where your chest goes in sujood. It watches with the front camera and shows the rak'ah you're in as a large, dim Arabic numeral on an almost-black screen, readable only when you look at it.
+<p align="center">
+  An Android app that keeps count of your rak'ahs while you pray, so you never lose track.<br>
+  <a href="../../releases/latest"><b>⬇ Download the latest APK</b></a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/night-blue.png" width="220" alt="Night blue theme showing rak'ah ١ during Isha">
+  <img src="docs/screenshots/purple.png" width="220" alt="Purple theme">
+  <img src="docs/screenshots/amber.png" width="220" alt="Amber theme">
+  <img src="docs/screenshots/adhkar.png" width="220" alt="Adhkar after the prayer, with tap counters">
+</p>
+
+## Why this app exists
+
+In salah it's easy to lose track. You're focused, your mind drifts for a moment, and suddenly you're not sure: was that the third rak'ah or the fourth? Counting on your fingers or beads pulls your attention away from the prayer itself.
+
+Rak'ah does the counting quietly. Put the phone face-up on the floor where your chest goes in sujood. It watches with the front camera and shows the rak'ah you're in as a large, dim Arabic numeral on an almost-black screen. It's soft enough to ignore, and clear when you need it.
+
+It was built with a few rules:
+
+- **It must not distract.** The screen is dark and the number is dim. Nothing flashes or makes a sound.
+- **It must not watch you.** It's fully offline. No images are saved, and the app has no internet permission at all.
+- **It should catch the real mistakes.** It vibrates if you sit when you should stand, and if you pick up the phone before the prayer is complete.
 
 ## Download
 
