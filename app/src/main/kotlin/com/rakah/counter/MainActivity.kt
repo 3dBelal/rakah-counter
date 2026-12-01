@@ -381,6 +381,7 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
             val moved = z < 6.5f || abs(mag - 9.81f) > 2.5f
             if (moved) {
                 learnedForThisPlacement = false
+                if (tracker.armed) { tracker.disarm(); recordEvent("phone lifted, counting paused") }
                 if (armed) {
                     if (movedSince < 0) movedSince = now
                     if (now - movedSince > 300) {

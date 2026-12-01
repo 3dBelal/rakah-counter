@@ -16,6 +16,8 @@ place_events = [int(l.split(" ")[1]) for l in lines[1:] if l.startswith("#") and
 
 BLOCK_K, CLEAR_K, SIT_RATIO, FACE_RECENT, SIT_ALERT = 0.70, 0.85, 1.6, 500, 2000
 BLOCKED, CLEAR = 0.65, 0.80     # replaced by calibration
+MAX_FACE, LEAN_FACE, SIT_MIN = 0.38, 0.30, 0.14
+SIT_RATIO = 1.4
 t0 = int(rows[0]["t"])
 state, view, suj, confirmed = "UP", 1.0, 0, 0
 armed, calib_start, clear_since, calib_faces, stand_face = False, -1, -1, [], 0.11
@@ -25,7 +27,8 @@ watch, watch_start, sit_since = False, 0, -1
 log = lambda t, s: print(f"{(t - t0) / 1000:7.1f}s  {s}")
 
 for r in rows:
-    t, v_in, face = int(r["t"]), float(r["view"]), float(r["face"])
+    t, v_in, raw_face = int(r["t"]), float(r["view"]), float(r["face"])
+    face = 0.0 if raw_face > MAX_FACE else raw_face      # bigger than any real face from the floor = false detection
     if any(abs(t - p) < 90 for p in place_events):
         armed, calib_start, clear_since, calib_faces = False, -1, -1, []
         log(t, "phone placed -> waiting to calibrate")
@@ -39,8 +42,8 @@ for r in rows:
                 if t - clear_since >= 1500: calib_start = t
             else: clear_since = -1
             continue
-        if not clear: calib_start, clear_since, calib_faces = -1, -1, []; continue
-        if face > 0: calib_faces.append(face)
+        if not clear or raw_face > LEAN_FACE: calib_start, clear_since, calib_faces, calib_views = -1, -1, [], []; continue   # still leaning in: start over
+        if 0 < face <= 0.2: calib_faces.append(face)
         calib_views.append(view)
         if t - calib_start >= 2500:
             if len(calib_faces) >= 4: stand_face = sorted(calib_faces)[len(calib_faces) // 2]
@@ -49,7 +52,7 @@ for r in rows:
             armed = True; calib_views = []
             log(t, f"CALIBRATED standing face = {stand_face:.3f} ({len(calib_faces)} samples), standing view = {stand_view:.2f} -> sujood below {BLOCKED:.2f}")
         continue
-    sitting = face > 0 and face >= max(stand_face * SIT_RATIO, 0.15)
+    sitting = face > 0 and face >= max(stand_face * SIT_RATIO, SIT_MIN)
     standing = view > 0.75 and (face == 0 or face < stand_face * 1.35)
     face_recent = last_face >= 0 and t - last_face < FACE_RECENT
     completed = suj // 2

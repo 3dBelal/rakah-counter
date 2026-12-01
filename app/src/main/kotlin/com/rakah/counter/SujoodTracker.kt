@@ -34,7 +34,10 @@ class SujoodTracker {
     var clearK = 0.85f           // …and back up above 85% of it
     var blockedBelow = 0.62f; private set
     var clearAbove = 0.78f; private set
-    var sitRatio = 1.6f          // face this many times bigger than when standing = sitting
+    var sitRatio = 1.4f          // face this many times bigger than when standing = sitting
+    var sitMin = 0.14f           // …and at least this big (your sitting face measured 0.17–0.23)
+    var maxFace = 0.38f          // bigger than any real face seen from the floor = false detection (e.g. folded arms)
+    var leanFace = 0.30f         // a face this close during calibration = still leaning over the phone
     var faceRecentMs = 500L      // a face seen this recently means you're not in sujood (ruku)
     var sitAlertMs = 2000L       // sitting this long after rak'ah 1 or 3 → vibrate
 
@@ -99,15 +102,18 @@ class SujoodTracker {
         watchingSit = false
     }
 
-    private fun isSitting() = face > 0f && face >= maxOf(standFace * sitRatio, 0.15f)
+    private fun isSitting() = face > 0f && face >= maxOf(standFace * sitRatio, sitMin)
     private fun isStanding() = view > 0.75f && (face == 0f || face < standFace * 1.35f)
 
     /** Test mode: nudge the sujood line by hand. */
     fun nudgeBlock(d: Float) { blockK = (blockK + d).coerceIn(0.3f, 0.95f); blockedBelow = standView * blockK }
 
+    private var rawFace = 0f
+
     fun process(t: Long, viewSim: Float, faceFrac: Float) {
-        face = faceFrac
-        if (faceFrac > 0f) lastFaceAt = t
+        rawFace = faceFrac
+        face = if (faceFrac > maxFace) 0f else faceFrac      // ignore impossible (false) faces
+        if (face > 0f) lastFaceAt = t
         if (viewSim.isNaN()) return
         view = view * 0.5f + viewSim * 0.5f
         history[historyPos] = view
@@ -164,8 +170,10 @@ class SujoodTracker {
             else clearSince = -1
             return
         }
-        if (!clear) { calibStart = -1; clearSince = -1; calibFaces.clear(); calibViews.clear(); return }   // moved: start over
-        if (face > 0f) calibFaces.add(face)
+        if (!clear || rawFace > leanFace) {   // moved or still leaning in: start over
+            calibStart = -1; clearSince = -1; calibFaces.clear(); calibViews.clear(); return
+        }
+        if (face > 0f && face <= 0.2f) calibFaces.add(face)
         calibViews.add(view)
         if (t - calibStart >= 2500) {
             val fromFace = calibFaces.size >= 4
