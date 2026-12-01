@@ -338,6 +338,7 @@ class CounterView(context: Context) : View(context) {
         labelPaint.textSize = h * 0.06f
         canvas.drawText(prayer.label, w / 2, h * 0.13f, labelPaint)
         drawTashahhud(canvas, t.showTashahhud, now)   // sitting for tashahhud: say so under the number
+        drawCalibrationStatus(canvas, w, h, t, now)
         if (status.isNotEmpty()) {
             labelPaint.textSize = h * 0.026f
             canvas.drawText(status, w / 2, h * 0.85f, labelPaint)
@@ -362,6 +363,50 @@ class CounterView(context: Context) : View(context) {
     private val glowStart = SystemClock.uptimeMillis()
 
     fun flashReady() { readyFlashAt = SystemClock.uptimeMillis() }
+
+    // ---------------- status line while not ready, and the manual-mode marker ----------------
+    /** Set by the activity: the camera picture is too dark to see you. */
+    var tooDark = false
+    private var statusAlpha = 0f
+    private var lastStatus = ""
+    private var manualSince = -1L
+    fun enteredManual() { manualSince = SystemClock.uptimeMillis() }
+
+    private fun drawCalibrationStatus(c: Canvas, w: Float, h: Float, t: SujoodTracker, now: Long) {
+        if (t.manual) {
+            labelPaint.color = theme.label; labelPaint.alpha = 255
+            labelPaint.textSize = h * 0.026f
+            c.drawText("يدوي", w / 2, h * 0.17f, labelPaint)                 // "manual"
+            val age = (now - manualSince) / 1000f
+            if (manualSince > 0 && age < 5f) {                                // short how-to, then it fades
+                labelPaint.alpha = (255 * clamp01(minOf(age / 0.4f, (5f - age) / 1f))).toInt()
+                labelPaint.textSize = h * 0.028f
+                c.drawText("اضغط على الشاشة بعد كل ركعة", w / 2, h * 0.83f, labelPaint)   // "tap the screen after each rak'ah"
+                labelPaint.alpha = 255
+            }
+            return
+        }
+        val waiting = t.phase != SujoodTracker.Phase.READY
+        val text = when {
+            !waiting -> lastStatus
+            t.waiting == SujoodTracker.Waiting.NOT_FLAT -> "ضع الهاتف على الأرض"            // put the phone down flat
+            tooDark -> "الإضاءة ضعيفة"                                                 // the light is too weak
+            t.waiting == SujoodTracker.Waiting.STEP_BACK -> "ابتعد عن الهاتف"          // step back from the phone
+            t.waiting == SujoodTracker.Waiting.LOOKING_FOR_FACE -> "أبحث عن وجهك…"      // looking for your face
+            else -> "معايرة…"                                                          // calibrating
+        }
+        lastStatus = text
+        statusAlpha = if (waiting) minOf(1f, statusAlpha + 0.08f) else maxOf(0f, statusAlpha - 0.04f)
+        if (statusAlpha <= 0.01f || text.isEmpty()) return
+        labelPaint.color = theme.label
+        labelPaint.alpha = (255 * statusAlpha).toInt()
+        labelPaint.textSize = h * 0.034f
+        c.drawText(text, w / 2, h * 0.77f, labelPaint)
+        labelPaint.alpha = (190 * statusAlpha).toInt()
+        labelPaint.textSize = h * 0.022f
+        c.drawText("اسحب للأسفل للعدّ اليدوي", w / 2, h * 0.81f, labelPaint)        // swipe down to count manually
+        labelPaint.alpha = 255
+    }
 
     private fun drawEdgeGlow(c: Canvas, w: Float, h: Float, t: SujoodTracker) {
         val now = SystemClock.uptimeMillis()

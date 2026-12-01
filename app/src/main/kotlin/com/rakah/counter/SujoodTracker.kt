@@ -93,7 +93,19 @@ class SujoodTracker {
      * until you stand up (middle) or for the rest of the prayer (last).
      */
     val showTashahhud get() =
-        (sujoodCount % 2 == 1 && endsWithTashahhud(completedRakahs + 1)) || inTashahhud || done
+        if (manual) endsWithTashahhud(currentRakah) || done     // manual: a reminder for that whole rak'ah
+        else (sujoodCount % 2 == 1 && endsWithTashahhud(completedRakahs + 1)) || inTashahhud || done
+
+    /**
+     * Manual mode (swipe down): no camera. You tap after each rak'ah. For the dark (Fajr)
+     * or anywhere the camera can't see you.
+     */
+    var manual = false
+        set(v) { field = v; if (v) { armed = false; restartCalibration(); if (state == State.DOWN) state = State.UP } }
+
+    /** Why calibration is still waiting, for the line under the number. */
+    enum class Waiting { NOT_FLAT, STEP_BACK, LOOKING_FOR_FACE, MEASURING }
+    var waiting = Waiting.NOT_FLAT; private set
 
     /** Shown right away when you come up from the 2nd sujood, except during the middle tashahhud. */
     val displayRakah get() = if (inTashahhud) 2 else currentRakah
@@ -102,7 +114,7 @@ class SujoodTracker {
     var phoneFlat = false
 
     enum class Phase { WAITING, CALIBRATING, READY }
-    val phase get() = when { armed -> Phase.READY; calibStart >= 0 -> Phase.CALIBRATING; else -> Phase.WAITING }
+    val phase get() = when { armed || manual -> Phase.READY; calibStart >= 0 -> Phase.CALIBRATING; else -> Phase.WAITING }
 
     /** Nothing is counted until you have been seen standing and calibrated. */
     @Volatile var armed = false; private set
@@ -167,6 +179,7 @@ class SujoodTracker {
     }
 
     fun process(t: Long, viewSim: Float, faces: List<FaceObs>) {
+        if (manual) return
         val mine = pickFace(faces)
         face = mine?.size ?: 0f
         if (mine != null) {
@@ -226,16 +239,18 @@ class SujoodTracker {
      * Until then it keeps waiting, and the screen edges stay red.
      */
     private fun calibrate(t: Long, faces: List<FaceObs>) {
-        if (!phoneFlat) { restartCalibration(); return }
+        if (!phoneFlat) { waiting = Waiting.NOT_FLAT; restartCalibration(); return }
         val clear = view > 0.75f
         val leaning = faces.any { it.size > leanFace && it.size <= maxFace }
         if (calibStart < 0) {
+            waiting = if (clear && !leaning) Waiting.LOOKING_FOR_FACE else Waiting.STEP_BACK
             if (clear && !leaning) { if (clearSince < 0) clearSince = t; if (t - clearSince >= 600) calibStart = t }
             else clearSince = -1
             return
         }
-        if (!clear || leaning) { restartCalibration(); return }       // moved or leaning in: start over
+        if (!clear || leaning) { waiting = Waiting.STEP_BACK; restartCalibration(); return }   // moved or leaning in: start over
         faces.filter { it.size > 0f && it.size <= standMaxFace }.maxByOrNull { it.size }?.let { calibFaces.add(it) }
+        waiting = if (calibFaces.isEmpty()) Waiting.LOOKING_FOR_FACE else Waiting.MEASURING
         calibViews.addLast(view); if (calibViews.size > 40) calibViews.removeFirst()
         if (t - calibStart >= 1500 && calibFaces.size >= calibFacesNeeded) {
             standFace = calibFaces.map { it.size }.sorted()[calibFaces.size / 2]

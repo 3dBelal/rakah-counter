@@ -166,6 +166,7 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
     }
 
     private fun newSession() {
+        if (tracker.manual) { tracker.manual = false; startCameraIfAllowed() }   // a new prayer starts automatic
         view.prayer = PrayerTimes.guess(lat, lng)
         tracker.expectedRakahs = view.prayer.rakahs
         tracker.reset()
@@ -201,6 +202,11 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
             }
 
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+                if (abs(vy) > abs(vx) && abs(vy) > 800) {        // up/down: manual ↔ automatic
+                    if (vy > 0 && !tracker.manual) enterManual()
+                    else if (vy < 0 && tracker.manual) exitManual()
+                    return true
+                }
                 if (abs(vx) < abs(vy) || abs(vx) < 800) return false
                 val i = (THEMES.indexOf(view.theme) + if (vx < 0) 1 else THEMES.size - 1) % THEMES.size
                 view.theme = THEMES[i]
@@ -231,12 +237,41 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
         return super.onKeyDown(keyCode, event)
     }
 
+    // ---------------- Manual mode ----------------
+
+    /** Swipe down: stop the camera and count by tapping after each rak'ah (dark rooms, Fajr). */
+    private fun enterManual() {
+        tracker.manual = true
+        cameraProvider?.unbindAll()                  // camera off: nothing is watching, saves battery
+        view.enteredManual()
+        buzz(longArrayOf(0, 30))
+        view.invalidate()
+    }
+
+    /** Swipe up: back to automatic counting; calibrates again. */
+    private fun exitManual() {
+        tracker.manual = false
+        tracker.disarm()
+        matcher.learnRequested = true
+        startCameraIfAllowed()
+        buzz(longArrayOf(0, 30))
+        view.invalidate()
+    }
+
+    private fun startCameraIfAllowed() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startCamera()
+    }
+
     // ---------------- Camera ----------------
+
+    private var cameraProvider: ProcessCameraProvider? = null
 
     private fun startCamera() {
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
             val provider = future.get()
+            cameraProvider = provider
+            if (tracker.manual) return@addListener
             val analysis = ImageAnalysis.Builder()
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setResolutionSelector(
@@ -298,11 +333,7 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
 
     private fun onSample(sim: Float, faces: List<FaceObs>, mean: Float) {
         tracker.process(SystemClock.elapsedRealtime(), sim, faces)
-        view.status = when {
-            mean < 3f -> "مظلم جداً"            // too dark for the camera
-            !matcher.hasReference -> "…"       // learning the empty view
-            else -> ""
-        }
+        view.tooDark = mean < 8f               // shown as "the light is too weak" while calibrating
         if (view.debug) view.debugInfo = "light %.0f  rot +%d  seen %d  you %.2f,%.2f".format(
             mean, bestOffset, tracker.calibSightings, tracker.userX, tracker.userY)
         view.invalidate()
