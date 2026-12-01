@@ -203,7 +203,13 @@ class CounterView(context: Context) : View(context) {
         bucketCount.fill(0)
         collect(outP, p, 0f, 0.45f, true, u)
         collect(inP, p, 0.2f, 0.55f, false, u)
-        dotPaint.color = theme.number
+        drawBuckets(c, theme.number, u)
+        val inT = smooth(clamp01((p - 0.75f) / 0.25f))
+        drawNumber(c, shownNumber, inT, 14 * u * (1 - inT))
+    }
+
+    private fun drawBuckets(c: Canvas, color: Int, u: Float) {
+        dotPaint.color = color
         val sizes = floatArrayOf(0.8f * u, 1.8f * u, 3.0f * u)
         for (k in buckets.indices) {
             val cnt = bucketCount[k]; if (cnt == 0) continue
@@ -211,8 +217,88 @@ class CounterView(context: Context) : View(context) {
             dotPaint.strokeWidth = maxOf(1f, sizes[k % 3] * 1.5f)
             c.drawPoints(buckets[k], 0, cnt, dotPaint)
         }
-        val inT = smooth(clamp01((p - 0.75f) / 0.25f))
-        drawNumber(c, shownNumber, inT, 14 * u * (1 - inT))
+    }
+
+    // ---------------- "التشهد" label: same particle + blur animation as the numbers ----------------
+    private val tashahhudText = "التشهد"
+    private var labelShown = false
+    private var labelAnimStart = -1L
+    private var labelAppearing = true
+    private var labelP = FloatArray(0)
+    private fun labelSize() = height * 0.05f
+    private fun labelBaseline() = height * 0.77f
+
+    /** Random points inside the label's letters, in screen coordinates. */
+    private fun labelPoints(count: Int): FloatArray {
+        val w = width; val size = labelSize()
+        val top = (labelBaseline() - size * 1.4f).toInt().coerceAtLeast(0)
+        val bandH = (size * 2.2f).toInt().coerceAtMost(height - top)
+        val bmp = Bitmap.createBitmap(w, bandH, Bitmap.Config.ALPHA_8)
+        val p = Paint(labelPaint).apply { textSize = size; maskFilter = null; alpha = 255 }
+        Canvas(bmp).drawText(tashahhudText, w / 2f, labelBaseline() - top, p)
+        val rb = bmp.rowBytes
+        val buf = ByteArray(rb * bandH); bmp.copyPixelsToBuffer(ByteBuffer.wrap(buf)); bmp.recycle()
+        val inside = ArrayList<Int>()
+        for (y in 0 until bandH) for (x in 0 until w) if ((buf[y * rb + x].toInt() and 0xFF) > 128) inside.add(y * w + x)
+        val out = FloatArray(count * 2)
+        if (inside.isEmpty()) return out
+        for (i in 0 until count) {
+            val v = inside[Random.nextInt(inside.size)]
+            out[i * 2] = (v % w) + Random.nextFloat(); out[i * 2 + 1] = (v / w) + top + Random.nextFloat()
+        }
+        return out
+    }
+
+    private fun startLabelAnim(appear: Boolean) {
+        val n = 1800; val u = width / 1080f
+        val pts = labelPoints(n)
+        labelP = FloatArray(n * 6)
+        for (i in 0 until n) {
+            val o = i * 6
+            val ang = Random.nextFloat() * 6.2832f
+            if (appear) {        // a cloud gathers into the word
+                val d = (120 + Random.nextFloat() * 320) * u
+                labelP[o] = pts[i * 2] + cos(ang) * d; labelP[o + 1] = pts[i * 2 + 1] + sin(ang) * d
+                labelP[o + 2] = pts[i * 2]; labelP[o + 3] = pts[i * 2 + 1]
+                labelP[o + 5] = Random.nextFloat() * 0.25f
+            } else {             // the word breaks apart and drifts away
+                val d = (50 + Random.nextFloat() * 200) * u
+                labelP[o] = pts[i * 2]; labelP[o + 1] = pts[i * 2 + 1]
+                labelP[o + 2] = pts[i * 2] + cos(ang) * d; labelP[o + 3] = pts[i * 2 + 1] + sin(ang) * d - 60 * u
+                labelP[o + 5] = Random.nextFloat() * 0.15f
+            }
+            labelP[o + 4] = 0.4f + Random.nextFloat() * Random.nextFloat() * Design.PARTICLE_SIZE * 2
+        }
+        labelAppearing = appear
+        labelAnimStart = SystemClock.uptimeMillis()
+    }
+
+    private fun drawLabelWord(c: Canvas, alpha: Float, blurPx: Float) {
+        if (alpha <= 0.01f) return
+        labelPaint.textSize = labelSize(); labelPaint.color = theme.label
+        labelPaint.alpha = (alpha * 255).toInt().coerceIn(0, 255)
+        labelPaint.maskFilter = blur(blurPx)
+        c.drawText(tashahhudText, width / 2f, labelBaseline(), labelPaint)
+        labelPaint.maskFilter = null; labelPaint.alpha = 255
+    }
+
+    private fun drawTashahhud(c: Canvas, want: Boolean, now: Long) {
+        if (want != labelShown) { labelShown = want; startLabelAnim(want) }
+        val u = width / 1080f
+        val p = if (labelAnimStart > 0) (now - labelAnimStart) / Design.DURATION_MS.toFloat() else 1f
+        if (p >= 1f) { if (labelShown) drawLabelWord(c, 1f, 0f); return }
+        bucketCount.fill(0)
+        if (labelAppearing) {
+            collect(labelP, p, 0.1f, 0.6f, false, u)
+            drawBuckets(c, theme.label, u)
+            val inT = smooth(clamp01((p - 0.7f) / 0.3f))
+            drawLabelWord(c, inT, 12 * u * (1 - inT))
+        } else {
+            val outT = smooth(clamp01(p / 0.3f))
+            drawLabelWord(c, 1 - outT, 14 * u * outT)
+            collect(labelP, p, 0f, 0.5f, true, u)
+            drawBuckets(c, theme.label, u)
+        }
     }
 
     // ---------------- draw ----------------
@@ -252,10 +338,7 @@ class CounterView(context: Context) : View(context) {
         labelPaint.color = theme.label
         labelPaint.textSize = h * 0.06f
         canvas.drawText(prayer.label, w / 2, h * 0.13f, labelPaint)
-        if (t.inTashahhud || t.done) {   // sitting for tashahhud: say so under the number
-            labelPaint.textSize = h * 0.045f
-            canvas.drawText("التشهد", w / 2, h * 0.76f, labelPaint)
-        }
+        drawTashahhud(canvas, t.inTashahhud || t.done, now)   // sitting for tashahhud: say so under the number
         if (status.isNotEmpty()) {
             labelPaint.textSize = h * 0.026f
             canvas.drawText(status, w / 2, h * 0.85f, labelPaint)
@@ -289,7 +372,7 @@ class CounterView(context: Context) : View(context) {
         val now = SystemClock.uptimeMillis()
         val secs = (now - glowStart) / 1000f
         if (t.phase != SujoodTracker.Phase.READY) {
-            val breathe = 0.55f + 0.45f * kotlin.math.sin(secs * 1.6f)          // slow breathing
+            val breathe = 0.55f + 0.45f * kotlin.math.sin(secs * 0.9f)          // slow breathing
             glowEdges(c, w, h, Color.rgb(190, 45, 45), 0.22f + 0.18f * breathe, wave = true, secs = secs)
         } else if (readyFlashAt > 0) {
             val p = (now - readyFlashAt) / 1600f
@@ -302,8 +385,8 @@ class CounterView(context: Context) : View(context) {
 
     private fun glowEdges(c: Canvas, w: Float, h: Float, color: Int, alpha: Float, wave: Boolean, secs: Float) {
         if (alpha <= 0.01f) return
-        val m = w * 0.015f                                   // glow sits just inside the edge
-        val amp = if (wave) w * 0.012f else 0f
+        val m = w * 0.03f                                    // glow sits just inside the edge
+        val amp = if (wave) w * 0.045f else 0f               // big, slow waves
         val per = 2 * (w + h)
         val steps = 220
         glowPath.reset()
@@ -316,17 +399,17 @@ class CounterView(context: Context) : View(context) {
                 s < 2 * w + h -> floatArrayOf(w - (s - w - h), h - m, 0f, -1f)
                 else -> floatArrayOf(m, h - (s - 2 * w - h), 1f, 0f)
             }.let { listOf(it[0], it[1], it[2], it[3]) }
-            val off = amp * kotlin.math.sin(s / (w * 0.22f) * 6.2832f - secs * 2.2f)
+            val off = amp * kotlin.math.sin(s / (w * 0.9f) * 6.2832f - secs * 0.9f)
             val px = x + nx * off; val py = y + ny * off
             if (i == 0) glowPath.moveTo(px, py) else glowPath.lineTo(px, py)
         }
         glowPath.close()
         // wide soft halo + thinner brighter core
         glowPaint.color = color; glowPaint.alpha = (alpha * 255).toInt().coerceIn(0, 255)
-        glowPaint.strokeWidth = w * 0.06f; glowPaint.maskFilter = blur(w * 0.045f)
+        glowPaint.strokeWidth = w * 0.16f; glowPaint.maskFilter = blur(w * 0.11f)   // wide soft halo reaching well in
         c.drawPath(glowPath, glowPaint)
         glowPaint.alpha = (alpha * 0.8f * 255).toInt().coerceIn(0, 255)
-        glowPaint.strokeWidth = w * 0.012f; glowPaint.maskFilter = blur(w * 0.01f)
+        glowPaint.strokeWidth = w * 0.03f; glowPaint.maskFilter = blur(w * 0.025f)
         c.drawPath(glowPath, glowPaint)
         glowPaint.maskFilter = null
     }

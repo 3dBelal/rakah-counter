@@ -18,6 +18,8 @@ BLOCK_K, CLEAR_K, SIT_RATIO, FACE_RECENT, SIT_ALERT = 0.70, 0.85, 1.6, 500, 2000
 BLOCKED, CLEAR = 0.65, 0.80     # replaced by calibration
 MAX_FACE, LEAN_FACE, SIT_MIN = 0.38, 0.30, 0.14
 STAND_MS = 1000
+MIN_SUJOOD_MS, DEPTH_K = 1250, 0.60     # a sujood must last this long and dip below DEPTH_K x standing view
+dip_min = 1.0
 stand_view = 0.9
 SIT_RATIO = 1.4
 t0 = int(rows[0]["t"])
@@ -70,6 +72,7 @@ for r in rows:
             pending = t if pending < 0 else pending
             if t - pending >= 400:
                 state, down_since, pending, watch = "DOWN", pending, -1, False
+                dip_min = view
                 confirmed = completed
         else: pending = -1
         if watch:
@@ -79,11 +82,14 @@ for r in rows:
                 if t - sit_since >= SIT_ALERT: watch = False; log(t, "  !!! SIT WARNING (should stand)")
             else: sit_since = -1
     else:
+        dip_min = min(dip_min, view)
         if view > CLEAR or face > 0:
             pending = t if pending < 0 else pending
             if t - pending >= 300:
                 dur = pending - down_since; state, pending = "UP", -1
-                if dur >= 800:
+                if dur < MIN_SUJOOD_MS or dip_min > stand_view * DEPTH_K:
+                    log(t, f"  (ignored dip: {dur / 1000:.1f}s, lowest view {dip_min:.2f})")
+                if dur >= MIN_SUJOOD_MS and dip_min <= stand_view * DEPTH_K:
                     suj += 1
                     k = suj // 2
                     tash = suj % 2 == 0 and k == 2 and expected > 2

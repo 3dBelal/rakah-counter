@@ -370,7 +370,7 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
             movedSince = -1
             if (flatSince < 0) flatSince = now
             // Phone just put down: learn what the empty view looks like from here.
-            if (!learnedForThisPlacement && now - flatSince > 1500) {
+            if (!learnedForThisPlacement && now - flatSince > 800) {
                 learnedForThisPlacement = true
                 matcher.learnRequested = true
                 tracker.disarm()      // don't count you leaning over it; wait until you stand
@@ -453,6 +453,7 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
             "next" -> { tracker.adjustRakah(+1); view.invalidate() }
             "reset" -> newSession()
             "adhkar" -> openAdhkar()
+            "tash" -> { tracker.expectedRakahs = 4; tracker.demoTashahhud(); view.invalidate() }
             "video_on" -> { prefs.edit().putBoolean("video", true).apply(); newSession() }
             "video_off" -> { prefs.edit().putBoolean("video", false).apply(); video.stop(); view.recording = false }
         }

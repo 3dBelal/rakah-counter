@@ -56,7 +56,7 @@ class ViewMatcher {
         val v = normalize(grid)
         if (learning) {
             if (v != null) { for (i in 0 until N) acc[i] += v[i]; learnCount++ }
-            if (learnCount >= 12) { ref = normalize(acc); learning = false }
+            if (learnCount >= 6) { ref = normalize(acc); learning = false }
             return Float.NaN
         }
         val r = ref ?: return Float.NaN

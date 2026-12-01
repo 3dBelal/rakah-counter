@@ -40,6 +40,10 @@ class SujoodTracker {
     var leanFace = 0.30f         // a face this close during calibration = still leaning over the phone
     var faceRecentMs = 500L      // a face seen this recently means you're not in sujood (ruku)
     var sitAlertMs = 2000L       // sitting this long after rak'ah 1 or 3 → vibrate
+    // A real sujood lasted 1.4–2.7 s and dipped to 0.33–0.47 in the recordings; getting up
+    // from tashahhud leaned over the phone for ~1.0 s down to only 0.54. These separate them:
+    var minSujoodMs = 1250L
+    var depthK = 0.60f           // the dip must go below 60% of your standing view
 
     var expectedRakahs = 4
     var listener: Listener? = null
@@ -90,6 +94,7 @@ class SujoodTracker {
     private var clearSince = -1L
     private var standSince = -1L
     private var lastFaceAt = -1L
+    private var dipMin = 1f
     private var calibStart = -1L
     private val calibFaces = ArrayList<Float>()
     private val calibViews = ArrayList<Float>()
@@ -105,6 +110,9 @@ class SujoodTracker {
         armed = false; calibrated = false; clearSince = -1L; calibStart = -1L; calibFaces.clear(); calibViews.clear()
         if (state == State.DOWN) state = State.UP
     }
+
+    /** Test builds only (demo command): jump to the middle tashahhud after rak'ah 2. */
+    fun demoTashahhud() { state = State.UP; sujoodCount = 4; confirmedRakahs = 1 }
 
     /** Manual correction: +1 rak'ah. */
     fun adjustRakah(delta: Int) {
@@ -149,7 +157,7 @@ class SujoodTracker {
                 if (down) {
                     if (pendingSince < 0) pendingSince = t
                     if (t - pendingSince >= 400) {
-                        state = State.DOWN; downSince = pendingSince; pendingSince = -1
+                        state = State.DOWN; downSince = pendingSince; pendingSince = -1; dipMin = view
                         watchingSit = false
                         confirmedRakahs = completedRakahs     // a new sujood means you stood in between
                     }
@@ -157,13 +165,14 @@ class SujoodTracker {
                 updateSitWatch(t)
             }
             State.DOWN -> {
+                dipMin = minOf(dipMin, view)
                 val up = view > clearAbove || face > 0f
                 if (up) {
                     if (pendingSince < 0) pendingSince = t
                     if (t - pendingSince >= 300) {
                         val duration = pendingSince - downSince
                         state = State.UP; pendingSince = -1
-                        if (duration >= 800) onSujoodEnded(t)
+                        if (duration >= minSujoodMs && dipMin <= standView * depthK) onSujoodEnded(t)
                     }
                 } else pendingSince = -1
             }
@@ -179,7 +188,7 @@ class SujoodTracker {
         val clear = view > 0.75f
         if (!phoneFlat) { calibStart = -1; clearSince = -1; calibFaces.clear(); calibViews.clear(); return }
         if (calibStart < 0) {
-            if (clear) { if (clearSince < 0) clearSince = t; if (t - clearSince >= 1500) calibStart = t }
+            if (clear) { if (clearSince < 0) clearSince = t; if (t - clearSince >= 600) calibStart = t }
             else clearSince = -1
             return
         }
@@ -188,7 +197,7 @@ class SujoodTracker {
         }
         if (face > 0f && face <= 0.2f) calibFaces.add(face)
         calibViews.add(view)
-        if (t - calibStart >= 2500) {
+        if (t - calibStart >= 1500) {
             val fromFace = calibFaces.size >= 4
             if (fromFace) standFace = calibFaces.sorted()[calibFaces.size / 2]
             standView = calibViews.sorted()[calibViews.size / 2]
