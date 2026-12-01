@@ -32,6 +32,21 @@ It was built with a few rules:
 - **It must not watch you.** It's fully offline. No images are saved, and the app has no internet permission at all.
 - **It should catch the real mistakes.** It vibrates if you sit when you should stand, and if you pick up the phone before the prayer is complete.
 
+## What's new in 0.4
+
+Counting was retuned using real prayers recorded during testing, so it now follows your own body instead of fixed guesses.
+
+- **Calibrates to you.** At the start it waits until the phone is flat and it has seen you standing, then measures your standing position. A red glow around the edges means *not ready*, a short line under the number says why, and one green pulse means *counting*.
+- **Far fewer miscounts.** Sujood are judged against your own standing view. Getting up from tashahhud, or leaning over the phone, is no longer counted as a sujood.
+- **Tashahhud.** "التشهد" appears as soon as you rise from the first sujood of a rak'ah that ends with a tashahhud. After rak'ah 2 the screen stays on ٢ until you stand up.
+- **Faster warning** (about 2 s) if you sit after rak'ah 1 or 3 when you should stand.
+- **Only your face is followed**, so people praying next to you are ignored.
+- **Manual mode** for dark rooms or Fajr: swipe down and tap after each rak'ah.
+- **Counting pauses** while the phone is lifted.
+- **New icon**, a particle animation for the "التشهد" label, and a smoother edge glow.
+
+Updating from 0.3: install the new APK over the old one. Your settings stay.
+
 ## Download
 
 Get the latest **`Rakah-*.apk`** from the [Releases](../../releases) page. To install it:
@@ -42,7 +57,8 @@ Get the latest **`Rakah-*.apk`** from the [Releases](../../releases) page. To in
 
 ## How it counts
 
-- **It calibrates to you first.** Put the phone flat and stand at your spot. A soft red glow around the edges means *not ready*. Once the phone is flat and it has seen you standing, it measures your standing position for a moment and gives one green pulse. Then it's counting.
+- **It calibrates to you first.** Put the phone flat and stand at your spot. A soft red glow around the edges means *not ready*, and a short line under the number says why (put the phone down, step back, too dark, looking for your face). Once the phone is flat and it has seen you standing, it measures your standing position for a moment and gives one green pulse. Then it's counting.
+- **Dark room or Fajr? Count manually.** Swipe down to switch the camera off and tap the screen after each rak'ah. Swipe up to go back to automatic.
 - **Sujood:** your body covers the camera's view, compared with your own standing view, for long enough and deep enough. Every two sujood make one rak'ah. The number changes as you come up from the second sujood.
 - **Tashahhud:** in the rak'ah that ends with a tashahhud, "التشهد" appears as soon as you rise from its first sujood. After rak'ah 2 the screen keeps ٢ until you stand up, then shows ٣.
 - **Only you:** it remembers where your face is in the picture and ignores other faces, for example people praying next to you.
@@ -50,13 +66,15 @@ Get the latest **`Rakah-*.apk`** from the [Releases](../../releases) page. To in
 - **Picking up the phone early:** if you pick it up before the prayer is complete, it vibrates. Lifting the phone also pauses counting until it's placed again.
 - **Prayer detection:** it picks the prayer from the time of day, using the Diyanet (Turkey) calculation and your GPS location.
 - **Adhkar:** after the last rak'ah, tap the screen to open a short list of adhkar after the prayer, with a counter for each.
+
 ## Controls
 
 | Action | What it does |
 |---|---|
 | Tap the prayer name | Switch prayer |
-| Tap the screen | Add one rak'ah (manual correction), or open the Adhkar once the prayer is complete |
-| Long-press | Start a new prayer |
+| Tap the screen | Next rak'ah (in manual mode, or to correct a miss), or open the Adhkar once the prayer is complete |
+| Long-press | Start a new prayer (back to automatic) |
+| Swipe down / up | Manual mode (camera off) / back to automatic |
 | Swipe left/right | Change theme |
 | Drag the bottom slider | Screen brightness |
 | Double-tap | Test mode (live sensor readings) |
