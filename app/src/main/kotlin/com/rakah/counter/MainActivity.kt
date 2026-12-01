@@ -3,17 +3,12 @@ package com.rakah.counter
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.hardware.Sensor
-import android.view.View
-import android.widget.FrameLayout
-import androidx.activity.OnBackPressedCallback
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
@@ -30,8 +25,11 @@ import android.util.Size
 import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
@@ -45,17 +43,18 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
-import java.io.BufferedWriter
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.sqrt
 
+/**
+ * Privacy: camera frames are analysed in memory and thrown away. Nothing is recorded or
+ * saved, and the app has no internet permission.
+ */
 class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventListener {
 
     private val tag = "Rakah"
@@ -65,29 +64,29 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
     private val matcher = ViewMatcher()
     private val analysisExecutor = Executors.newSingleThreadExecutor()
 
-    private var lastLog = 0L
     private var lat = 41.01   // fallback: Istanbul, until GPS gives a fix
     private var lng = 28.98
 
-    // Face search: a phone lying flat can see you at any angle, so try all 4 rotations
-    // until a face is found, then stay on that rotation.
-    @Volatile private var rotOffset = 0
-    private var framesWithoutFace = 0
+    // Which way is "up" for faces? The phone can lie any way round, so the app finds the
+    // rotation that shows your face upright and stays on it. It only occasionally peeks at
+    // the other three (every 4th frame while no face is found), instead of spinning through
+    // them, which used to make it miss your face most of the time.
+    @Volatile private var bestOffset = 0
+    private var probeIndex = 0
+    private var frameNo = 0
+    private var missStreak = 0
 
-    private var recorder: BufferedWriter? = null
-    private val video by lazy { PrayerVideo(File(filesDir, "video")) }
-    /** Test builds record camera + tracking while praying (see PrayerVideo). */
-    private val videoOn get() = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0 && prefs.getBoolean("video", true)
-    private var lastRec = 0L
-
-    private val faceDetector by lazy {
-        FaceDetection.getClient(
-            FaceDetectorOptions.Builder()
-                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-                .setMinFaceSize(0.05f)
-                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)   // tracking points for the recordings
-                .build()
-        )
+    // Small faces from the floor need the accurate detector; it's used only while calibrating
+    // (a few seconds). During the prayer the fast one keeps up with your movements.
+    private val accurateDetector by lazy {
+        FaceDetection.getClient(FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+            .setMinFaceSize(0.04f).build())
+    }
+    private val fastDetector by lazy {
+        FaceDetection.getClient(FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+            .setMinFaceSize(0.05f).build())
     }
 
     private val permissionLauncher =
@@ -103,6 +102,7 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
         lat = prefs.getFloat("lat", lat.toFloat()).toDouble()
         lng = prefs.getFloat("lng", lng.toFloat()).toDouble()
         tracker.listener = this
+        deleteOldTestRecordings()
 
         view = CounterView(this)
         view.tracker = tracker
@@ -136,6 +136,12 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
         } else permissionLauncher.launch(needed)
     }
 
+    /** Earlier test builds kept recordings for tuning; remove anything they left behind. */
+    private fun deleteOldTestRecordings() {
+        runCatching { File(filesDir, "video").deleteRecursively() }
+        runCatching { File(filesDir, "recordings").deleteRecursively() }
+    }
+
     private lateinit var adhkar: AdhkarView
 
     private fun openAdhkar() {
@@ -144,7 +150,6 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
             view.setRenderEffect(RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP))
         }
         adhkar.show(view.prayer, view.theme)
-        recordEvent("adhkar opened")
     }
 
     private fun closeAdhkar() {
@@ -164,12 +169,8 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
         view.prayer = PrayerTimes.guess(lat, lng)
         tracker.expectedRakahs = view.prayer.rakahs
         tracker.reset()
-        armed = false; flatSince = -1L
+        pickupArmed = false; flatSince = -1L
         matcher.learnRequested = true
-        startRecording()
-        if (videoOn) video.start(SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + "-" + view.prayer.name, SystemClock.elapsedRealtime())
-        view.recording = video.active
-        Log.i(tag, "session start prayer=${view.prayer} lat=$lat lng=$lng")
         view.invalidate()
     }
 
@@ -260,87 +261,71 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
         val grid = matcher.grid(y.buffer, proxy.width, proxy.height, y.rowStride, y.pixelStride)
         val sim = matcher.match(grid)
         val mean = grid.average().toFloat()
-        val jpeg = video.grab(y.buffer, proxy.width, proxy.height, y.rowStride, y.pixelStride, SystemClock.elapsedRealtime())
-        val sensorW = proxy.width
-        val baseRot = proxy.imageInfo.rotationDegrees
 
-        val rot = (proxy.imageInfo.rotationDegrees + rotOffset) % 360
-        val frameW = if (rot % 180 == 0) proxy.width else proxy.height
+        // Mostly look at the rotation that worked; peek at another one now and then.
+        frameNo++
+        val probing = missStreak >= 4 && frameNo % 4 == 0
+        val offset = if (probing) listOf(90, 180, 270).map { (bestOffset + it) % 360 }[probeIndex++ % 3] else bestOffset
+        val rot = (proxy.imageInfo.rotationDegrees + offset) % 360
+        val rw = if (rot % 180 == 0) proxy.width else proxy.height
+        val rh = if (rot % 180 == 0) proxy.height else proxy.width
         val media = proxy.image
-        if (media == null) { proxy.close(); runOnUiThread { onSample(sim, 0f, mean) }; return }
-        faceDetector.process(InputImage.fromMediaImage(media, rot))
+        if (media == null) { proxy.close(); runOnUiThread { onSample(sim, emptyList(), mean) }; return }
+        val detector = if (tracker.armed) fastDetector else accurateDetector
+        detector.process(InputImage.fromMediaImage(media, rot))
             .addOnCompleteListener { task ->
-                val f = if (task.isSuccessful)
-                    (task.result.maxOfOrNull { it.boundingBox.width() } ?: 0) / frameW.toFloat() else 0f
+                val raw: List<Face> = if (task.isSuccessful) task.result else emptyList()
                 proxy.close()
-                if (f > 0f) framesWithoutFace = 0
-                else if (++framesWithoutFace >= 6) { framesWithoutFace = 0; rotOffset = (rotOffset + 90) % 360 }
-                onSample(sim, f, mean)   // runs on the main thread
-                if (jpeg != null) video.write(jpeg, SystemClock.elapsedRealtime(), rot, baseRot, sensorW,
-                    if (task.isSuccessful) task.result else emptyList(), tracker)
+                val faces = raw.map { toObs(it, rw, rh, offset) }
+                if (faces.isNotEmpty()) { missStreak = 0; if (probing) bestOffset = offset }
+                else if (!probing) missStreak++
+                onSample(sim, faces, mean)   // runs on the main thread
             }
     }
 
-    private fun onSample(sim: Float, face: Float, mean: Float) {
-        val now = SystemClock.elapsedRealtime()
-        tracker.process(now, sim, face)
+    /** Face size + center, turned back into the camera's fixed orientation. */
+    private fun toObs(f: Face, rw: Int, rh: Int, offset: Int): FaceObs {
+        val b = f.boundingBox
+        val u = b.exactCenterX() / rw; val v = b.exactCenterY() / rh
+        val (x, y) = when (offset) {
+            90 -> v to 1 - u
+            180 -> 1 - u to 1 - v
+            270 -> 1 - v to u
+            else -> u to v
+        }
+        return FaceObs(b.width() / rw.toFloat(), x, y)
+    }
+
+    private fun onSample(sim: Float, faces: List<FaceObs>, mean: Float) {
+        tracker.process(SystemClock.elapsedRealtime(), sim, faces)
         view.status = when {
             mean < 3f -> "مظلم جداً"            // too dark for the camera
             !matcher.hasReference -> "…"       // learning the empty view
             else -> ""
         }
-        view.debugInfo = "light %.0f  rot %d  ref %s".format(mean, rotOffset, matcher.hasReference)
-        if (now - lastLog > 250) {
-            lastLog = now
-            val line = "%d,%.3f,%.3f,%.0f,%s,%d,%s".format(
-                now, sim, face, mean, tracker.state, tracker.sujoodCount, tracker.sittingNow)
-            Log.d(tag, "S $line")
-            recorder?.let { runCatching { it.write(line); it.newLine() } }
-        }
+        if (view.debug) view.debugInfo = "light %.0f  rot +%d  seen %d  you %.2f,%.2f".format(
+            mean, bestOffset, tracker.calibSightings, tracker.userX, tracker.userY)
         view.invalidate()
-    }
-
-    // ---------------- Recording (stays on the phone, for tuning) ----------------
-
-    private fun startRecording() {
-        runCatching { recorder?.close() }
-        val dir = File(filesDir, "recordings").apply { mkdirs() }
-        dir.listFiles()?.sortedBy { it.name }?.dropLast(14)?.forEach { it.delete() }
-        val name = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        recorder = runCatching {
-            File(dir, "$name-${view.prayer.name}.csv").bufferedWriter().apply {
-                write("t,view,face,light,state,sujood,sitting"); newLine()
-            }
-        }.getOrNull()
-    }
-
-    private fun recordEvent(e: String) {
-        Log.i(tag, "EVENT $e")
-        recorder?.let { runCatching { it.write("# ${SystemClock.elapsedRealtime()} $e"); it.newLine(); it.flush() } }
-        video.event(SystemClock.elapsedRealtime(), e)
     }
 
     // ---------------- Tracker events ----------------
 
     override fun onSujood(total: Int) {
-        recordEvent("sujood total=$total rakah=${tracker.currentRakah} done=${tracker.done}")
         if (view.debug) buzz(longArrayOf(0, 30))
     }
 
-    override fun onCalibrated(standFace: Float, fromFace: Boolean) {
-        recordEvent("calibrated face=%.3f%s view=%.2f sujood<%.2f".format(standFace, if (fromFace) "" else "(default)", tracker.standView, tracker.blockedBelow))
+    override fun onCalibrated(standFace: Float) {
         view.flashReady()          // one green pulse around the edges: calibrated, counting from now
     }
 
     override fun onUnexpectedSit() {
-        recordEvent("unexpected-sit after rakah ${tracker.completedRakahs}")
         buzz(longArrayOf(0, 300, 200, 300))
     }
 
     // ---------------- Phone placed / picked up ----------------
 
     private lateinit var sensorManager: SensorManager
-    private var armed = false
+    private var pickupArmed = false
     private var flatSince = -1L
     private var movedSince = -1L
     private var learnedForThisPlacement = false
@@ -356,8 +341,6 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
     override fun onPause() {
         super.onPause()
         sensorManager.unregisterListener(this)
-        recorder?.let { runCatching { it.flush() } }
-        video.flush()
     }
 
     override fun onSensorChanged(e: SensorEvent) {
@@ -373,24 +356,20 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
             if (!learnedForThisPlacement && now - flatSince > 800) {
                 learnedForThisPlacement = true
                 matcher.learnRequested = true
-                tracker.disarm()      // don't count you leaning over it; wait until you stand
-                recordEvent("placed, learning view")
+                tracker.disarm()      // wait until you're seen standing, then calibrate
             }
-            if (!armed && now - flatSince > 3000) armed = true
+            if (!pickupArmed && now - flatSince > 3000) pickupArmed = true
         } else {
             flatSince = -1
             val moved = z < 6.5f || abs(mag - 9.81f) > 2.5f
             if (moved) {
                 learnedForThisPlacement = false
-                if (tracker.armed) { tracker.disarm(); recordEvent("phone lifted, counting paused") }
-                if (armed) {
+                if (tracker.armed) tracker.disarm()          // lifted: pause counting
+                if (pickupArmed) {
                     if (movedSince < 0) movedSince = now
                     if (now - movedSince > 300) {
-                        armed = false
-                        if (tracker.sujoodCount > 0 && !tracker.done) {
-                            recordEvent("picked-up-early ${tracker.completedRakahs}/${tracker.expectedRakahs}")
-                            buzz(longArrayOf(0, 200, 120, 200, 120, 200))
-                        }
+                        pickupArmed = false
+                        if (tracker.sujoodCount > 0 && !tracker.done) buzz(longArrayOf(0, 200, 120, 200, 120, 200))
                     }
                 }
             } else movedSince = -1
@@ -439,31 +418,8 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
         else v.vibrate(pattern, -1)
     }
 
-    /**
-     * Test builds only: lets a connected computer drive the screen for demos, e.g.
-     * adb shell am start -n com.rakah.counter/.MainActivity --es demo next
-     * ("next" = +1 rak'ah, "reset" = new prayer, "adhkar" = open the adhkar).
-     * Ignored completely in release builds.
-     */
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        if (!debuggable) return
-        when (intent.getStringExtra("demo")) {
-            "next" -> { tracker.adjustRakah(+1); view.invalidate() }
-            "reset" -> newSession()
-            "adhkar" -> openAdhkar()
-            "tash" -> { tracker.expectedRakahs = 4; tracker.demoTashahhud(); view.invalidate() }
-            "early" -> { tracker.expectedRakahs = 4; tracker.demoFirstSujoodOfRakah2(); view.invalidate() }
-            "video_on" -> { prefs.edit().putBoolean("video", true).apply(); newSession() }
-            "video_off" -> { prefs.edit().putBoolean("video", false).apply(); video.stop(); view.recording = false }
-        }
-    }
-
     override fun onDestroy() {
         super.onDestroy()
-        runCatching { recorder?.close() }
-        video.stop()
         analysisExecutor.shutdown()
     }
 }

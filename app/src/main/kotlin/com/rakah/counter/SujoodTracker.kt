@@ -1,19 +1,27 @@
 package com.rakah.counter
 
+import kotlin.math.hypot
+
+/** One detected face: size = width as a fraction of the frame; x, y = its center (0..1),
+ *  always in the camera's fixed orientation so positions can be compared over time. */
+data class FaceObs(val size: Float, val x: Float, val y: Float)
+
 /**
  * Turns per-frame camera signals into sujood counts. Phone lies flat, face-up.
  *
  * view: similarity of the current view to the remembered empty view (1 = clear, 0 = blocked)
- * face: width of the largest face as a fraction of the frame (0 = no face)
+ * faces: all faces the detector found in this frame
  *
- * Calibration: every prayer starts standing. Once you have stood clear of the phone,
- * the app watches you for a moment and remembers how big your face looks when you
- * stand (standFace). Everything after is judged relative to that:
+ * Calibration: every prayer starts standing. Once the phone lies flat and you have stood
+ * clear of it, the app must SEE your face at standing size a few times. It then remembers
+ * how big your face looks standing (standFace), how open the view is (standView), and
+ * WHERE your face is in the picture. From then on it only follows the face near that spot,
+ * so other people (e.g. in jama'ah) are ignored. Everything is judged relative to this:
  *
  *  standing → view clear, face about standFace (or not seen)
  *  ruku     → face visible and close; never counted as sujood
  *  sujood   → view blocked by your body, no face seen recently
- *  sitting  → face clearly bigger than standFace (closer to the phone)
+ *  sitting  → your face clearly bigger than standFace (closer to the phone)
  */
 class SujoodTracker {
 
@@ -24,12 +32,11 @@ class SujoodTracker {
         /** Sat down after a rak'ah where you should have stood up. */
         fun onUnexpectedSit()
         /** Standing calibration finished; counting starts. */
-        fun onCalibrated(standFace: Float, fromFace: Boolean) {}
+        fun onCalibrated(standFace: Float) {}
     }
 
     // Tunable thresholds.
     // Sujood/clear lines are set by calibration: a fraction of your standing view.
-    // (In the first recording standing was ~0.9, sujood plateaued at 0.43–0.50, ruku stayed ~0.85+.)
     var blockK = 0.70f           // sujood = view below 70% of your standing view…
     var clearK = 0.85f           // …and back up above 85% of it
     var blockedBelow = 0.62f; private set
@@ -38,6 +45,9 @@ class SujoodTracker {
     var sitMin = 0.14f           // …and at least this big (your sitting face measured 0.17–0.23)
     var maxFace = 0.38f          // bigger than any real face seen from the floor = false detection (e.g. folded arms)
     var leanFace = 0.30f         // a face this close during calibration = still leaning over the phone
+    var standMaxFace = 0.20f     // faces up to this size count as "you, standing" during calibration
+    var calibFacesNeeded = 3     // standing-size face sightings needed before calibrating
+    var lockRadius = 0.30f       // only follow faces within this distance of your face position
     var faceRecentMs = 500L      // a face seen this recently means you're not in sujood (ruku)
     var sitAlertMs = 2000L       // sitting this long after rak'ah 1 or 3 → vibrate
     // A real sujood lasted 1.4–2.7 s and dipped to 0.33–0.47 in the recordings; getting up
@@ -55,16 +65,20 @@ class SujoodTracker {
     var sittingNow = false; private set
     var watchingSit = false; private set
 
-    /** Face size while standing, learned at the start of each prayer. */
+    /** Learned at the start of each prayer. */
     var standFace = 0.11f; private set
     var standView = 0.9f; private set
+    var userX = -1f; private set          // where your face is in the picture (-1 = not known yet)
+    var userY = -1f; private set
     var calibrated = false; private set
+    /** Standing-size face sightings so far in this calibration (test-mode display). */
+    val calibSightings get() = calibFaces.size
 
     val completedRakahs get() = sujoodCount / 2
     val done get() = completedRakahs >= expectedRakahs
     /** Rak'ah number to show (1-based), capped at the prayer's total. */
     val currentRakah get() = minOf(completedRakahs + 1, expectedRakahs)
-    /** Rak'ahs after which you were seen standing again (kept for the recordings). */
+    /** Rak'ahs after which you were seen standing again. */
     var confirmedRakahs = 0; private set
     /**
      * Middle tashahhud: after rak'ah 2 of a 3- or 4-rak'ah prayer you sit, so the screen
@@ -90,8 +104,8 @@ class SujoodTracker {
     enum class Phase { WAITING, CALIBRATING, READY }
     val phase get() = when { armed -> Phase.READY; calibStart >= 0 -> Phase.CALIBRATING; else -> Phase.WAITING }
 
-    /** Nothing is counted until you have stood clear of the phone and been calibrated. */
-    var armed = false; private set
+    /** Nothing is counted until you have been seen standing and calibrated. */
+    @Volatile var armed = false; private set
 
     // View-similarity history for the test-mode graph.
     val history = FloatArray(240)
@@ -106,8 +120,8 @@ class SujoodTracker {
     private var lastFaceAt = -1L
     private var dipMin = 1f
     private var calibStart = -1L
-    private val calibFaces = ArrayList<Float>()
-    private val calibViews = ArrayList<Float>()
+    private val calibFaces = ArrayList<FaceObs>()
+    private val calibViews = ArrayDeque<Float>()
 
     fun reset() {
         state = State.UP; sujoodCount = 0; confirmedRakahs = 0; pendingSince = -1L
@@ -115,16 +129,16 @@ class SujoodTracker {
         disarm()
     }
 
-    /** Called when the phone is (re)placed: wait until you stand clear, then calibrate again. */
+    /** Called when the phone is (re)placed or lifted: wait until you're seen standing, then calibrate again. */
     fun disarm() {
-        armed = false; calibrated = false; clearSince = -1L; calibStart = -1L; calibFaces.clear(); calibViews.clear()
+        armed = false; calibrated = false; restartCalibration()
+        userX = -1f; userY = -1f                 // you may stand somewhere else relative to the phone now
         if (state == State.DOWN) state = State.UP
     }
 
-    /** Test builds only (demo command): jump to the middle tashahhud after rak'ah 2. */
-    fun demoTashahhud() { state = State.UP; sujoodCount = 4; confirmedRakahs = 1 }
-    /** Test builds only: rak'ah 2, risen from its first sujood. */
-    fun demoFirstSujoodOfRakah2() { state = State.UP; sujoodCount = 3; confirmedRakahs = 1 }
+    private fun restartCalibration() {
+        clearSince = -1L; calibStart = -1L; calibFaces.clear(); calibViews.clear()
+    }
 
     /** Manual correction: +1 rak'ah. */
     fun adjustRakah(delta: Int) {
@@ -140,18 +154,33 @@ class SujoodTracker {
     /** Test mode: nudge the sujood line by hand. */
     fun nudgeBlock(d: Float) { blockK = (blockK + d).coerceIn(0.3f, 0.95f); blockedBelow = standView * blockK }
 
-    private var rawFace = 0f
+    /**
+     * Which face is yours? Once your position is known: the one nearest to it, and only if
+     * it's within lockRadius (anyone else is ignored). Before that: the biggest plausible one.
+     */
+    private fun pickFace(faces: List<FaceObs>): FaceObs? {
+        val valid = faces.filter { it.size > 0f && it.size <= maxFace }      // bigger = false detection
+        if (valid.isEmpty()) return null
+        if (userX < 0f) return valid.maxByOrNull { it.size }
+        val best = valid.minByOrNull { hypot(it.x - userX, it.y - userY) } ?: return null
+        return if (hypot(best.x - userX, best.y - userY) <= lockRadius) best else null
+    }
 
-    fun process(t: Long, viewSim: Float, faceFrac: Float) {
-        rawFace = faceFrac
-        face = if (faceFrac > maxFace) 0f else faceFrac      // ignore impossible (false) faces
-        if (face > 0f) lastFaceAt = t
+    fun process(t: Long, viewSim: Float, faces: List<FaceObs>) {
+        val mine = pickFace(faces)
+        face = mine?.size ?: 0f
+        if (mine != null) {
+            lastFaceAt = t
+            if (userX >= 0f) {                   // follow small shifts (standing → sitting, ruku)
+                userX += (mine.x - userX) * 0.05f; userY += (mine.y - userY) * 0.05f
+            }
+        }
         if (viewSim.isNaN()) return
         view = view * 0.5f + viewSim * 0.5f
         history[historyPos] = view
         historyPos = (historyPos + 1) % history.size
 
-        if (!armed) { calibrate(t); return }
+        if (!armed) { calibrate(t, faces); return }
 
         sittingNow = isSitting()
         val faceRecent = lastFaceAt >= 0 && t - lastFaceAt < faceRecentMs
@@ -192,31 +221,31 @@ class SujoodTracker {
     }
 
     /**
-     * Before counting: wait until you stand clear of the phone (1.5 s), then watch you
-     * standing for 2.5 s and remember your face size. If no face is seen while standing,
-     * keep the default.
+     * Before counting: the phone must lie flat and nothing may lean over it. Then the app
+     * has to see your face at standing size a few times (at least 1.5 s of watching).
+     * Until then it keeps waiting, and the screen edges stay red.
      */
-    private fun calibrate(t: Long) {
+    private fun calibrate(t: Long, faces: List<FaceObs>) {
+        if (!phoneFlat) { restartCalibration(); return }
         val clear = view > 0.75f
-        if (!phoneFlat) { calibStart = -1; clearSince = -1; calibFaces.clear(); calibViews.clear(); return }
+        val leaning = faces.any { it.size > leanFace && it.size <= maxFace }
         if (calibStart < 0) {
-            if (clear) { if (clearSince < 0) clearSince = t; if (t - clearSince >= 600) calibStart = t }
+            if (clear && !leaning) { if (clearSince < 0) clearSince = t; if (t - clearSince >= 600) calibStart = t }
             else clearSince = -1
             return
         }
-        if (!clear || rawFace > leanFace) {   // moved or still leaning in: start over
-            calibStart = -1; clearSince = -1; calibFaces.clear(); calibViews.clear(); return
-        }
-        if (face > 0f && face <= 0.2f) calibFaces.add(face)
-        calibViews.add(view)
-        if (t - calibStart >= 1500) {
-            val fromFace = calibFaces.size >= 4
-            if (fromFace) standFace = calibFaces.sorted()[calibFaces.size / 2]
+        if (!clear || leaning) { restartCalibration(); return }       // moved or leaning in: start over
+        faces.filter { it.size > 0f && it.size <= standMaxFace }.maxByOrNull { it.size }?.let { calibFaces.add(it) }
+        calibViews.addLast(view); if (calibViews.size > 40) calibViews.removeFirst()
+        if (t - calibStart >= 1500 && calibFaces.size >= calibFacesNeeded) {
+            standFace = calibFaces.map { it.size }.sorted()[calibFaces.size / 2]
+            userX = calibFaces.map { it.x }.sorted()[calibFaces.size / 2]
+            userY = calibFaces.map { it.y }.sorted()[calibFaces.size / 2]
             standView = calibViews.sorted()[calibViews.size / 2]
             blockedBelow = standView * blockK
             clearAbove = standView * clearK
             calibrated = true; armed = true
-            listener?.onCalibrated(standFace, fromFace)
+            listener?.onCalibrated(standFace)
         }
     }
 

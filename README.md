@@ -42,14 +42,14 @@ Get the latest **`Rakah-*.apk`** from the [Releases](../../releases) page. To in
 
 ## How it counts
 
-- **Sujood:** your body covers the camera's view and no face is visible. Every two sujood make one rak'ah.
-- **The number moves up only when you stand up again.** If you sit after the 3rd rak'ah by mistake, it still shows ٣.
-- **Nothing is counted while you place the phone.** Counting starts once you've stood clear of it.
+- **It calibrates to you first.** Put the phone flat and stand at your spot. A soft red glow around the edges means *not ready*. Once the phone is flat and it has seen you standing, it measures your standing position for a moment and gives one green pulse. Then it's counting.
+- **Sujood:** your body covers the camera's view, compared with your own standing view, for long enough and deep enough. Every two sujood make one rak'ah. The number changes as you come up from the second sujood.
+- **Tashahhud:** in the rak'ah that ends with a tashahhud, "التشهد" appears as soon as you rise from its first sujood. After rak'ah 2 the screen keeps ٢ until you stand up, then shows ٣.
+- **Only you:** it remembers where your face is in the picture and ignores other faces, for example people praying next to you.
 - **Wrong sitting:** if you sit after rak'ah 1 or 3 when you should stand, it vibrates.
-- **Picking up the phone early:** if you pick it up before the prayer is complete, it vibrates.
+- **Picking up the phone early:** if you pick it up before the prayer is complete, it vibrates. Lifting the phone also pauses counting until it's placed again.
 - **Prayer detection:** it picks the prayer from the time of day, using the Diyanet (Turkey) calculation and your GPS location.
 - **Adhkar:** after the last rak'ah, tap the screen to open a short list of adhkar after the prayer, with a counter for each.
-
 ## Controls
 
 | Action | What it does |
@@ -64,9 +64,8 @@ Get the latest **`Rakah-*.apk`** from the [Releases](../../releases) page. To in
 ## Privacy
 
 - **Fully offline.** The app has no internet permission at all.
-- **No images are saved.** Camera frames are analysed on the phone and thrown away.
+- **Nothing is recorded or saved.** Camera frames are analysed in memory and thrown away immediately.
 - **Location** is read once from GPS, only to calculate prayer times.
-- **Readings for tuning detection** are stored only inside the app's private storage on the phone.
 
 ## Building
 
