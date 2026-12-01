@@ -291,6 +291,7 @@ class CounterView(context: Context) : View(context) {
             "TEST MODE (double-tap to exit)",
             "state ${t.state}  sujood ${t.sujoodCount}  armed ${t.armed}",
             "view %.2f  face %.3f  stood ${t.confirmedRakahs}".format(t.view, t.face),
+            "calibrated ${t.calibrated}  face %.3f  view %.2f".format(t.standFace, t.standView),
             "sitting ${t.sittingNow}  watch ${t.watchingSit}",
             "blocked below %.2f  (vol +/-)".format(t.blockedBelow),
             debugInfo,

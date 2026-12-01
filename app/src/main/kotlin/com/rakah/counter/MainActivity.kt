@@ -102,7 +102,6 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
         prefs = getSharedPreferences("rakah", Context.MODE_PRIVATE)
         lat = prefs.getFloat("lat", lat.toFloat()).toDouble()
         lng = prefs.getFloat("lng", lng.toFloat()).toDouble()
-        tracker.blockedBelow = prefs.getFloat("blockedBelow", tracker.blockedBelow)
         tracker.listener = this
 
         view = CounterView(this)
@@ -225,8 +224,7 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (view.debug && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
             val d = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) 0.05f else -0.05f
-            tracker.blockedBelow = (tracker.blockedBelow + d).coerceIn(0.05f, 0.8f)
-            prefs.edit().putFloat("blockedBelow", tracker.blockedBelow).apply()
+            tracker.nudgeBlock(d)
             view.invalidate(); return true
         }
         return super.onKeyDown(keyCode, event)
@@ -327,6 +325,11 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
     override fun onSujood(total: Int) {
         recordEvent("sujood total=$total rakah=${tracker.currentRakah} done=${tracker.done}")
         if (view.debug) buzz(longArrayOf(0, 30))
+    }
+
+    override fun onCalibrated(standFace: Float, fromFace: Boolean) {
+        recordEvent("calibrated face=%.3f%s view=%.2f sujood<%.2f".format(standFace, if (fromFace) "" else "(default)", tracker.standView, tracker.blockedBelow))
+        buzz(longArrayOf(0, 15))   // tiny tick: calibrated, counting from now
     }
 
     override fun onUnexpectedSit() {

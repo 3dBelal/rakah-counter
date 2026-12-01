@@ -1,16 +1,19 @@
 package com.rakah.counter
 
 /**
- * Turns per-frame camera signals into sujood counts. Phone lies flat, face-up,
- * under the chest area.
+ * Turns per-frame camera signals into sujood counts. Phone lies flat, face-up.
  *
  * view: similarity of the current view to the remembered empty view (1 = clear, 0 = blocked)
  * face: width of the largest face as a fraction of the frame (0 = no face)
  *
- *  standing  → view mostly clear, face far (small) or not seen
- *  ruku      → face visible, medium
- *  sujood    → view blocked by your body, face NOT visible
- *  sitting   → face visible and close (bigger than standing), view partly blocked
+ * Calibration: every prayer starts standing. Once you have stood clear of the phone,
+ * the app watches you for a moment and remembers how big your face looks when you
+ * stand (standFace). Everything after is judged relative to that:
+ *
+ *  standing → view clear, face about standFace (or not seen)
+ *  ruku     → face visible and close; never counted as sujood
+ *  sujood   → view blocked by your body, no face seen recently
+ *  sitting  → face clearly bigger than standFace (closer to the phone)
  */
 class SujoodTracker {
 
@@ -20,13 +23,20 @@ class SujoodTracker {
         fun onSujood(total: Int)
         /** Sat down after a rak'ah where you should have stood up. */
         fun onUnexpectedSit()
+        /** Standing calibration finished; counting starts. */
+        fun onCalibrated(standFace: Float, fromFace: Boolean) {}
     }
 
     // Tunable thresholds.
-    var blockedBelow = 0.35f     // view similarity below this = blocked
-    var clearAbove = 0.55f       // view similarity above this = clear again
-    var sitView = 0.65f          // partly blocked view (sitting) below this
-    var sitFace = 0.11f          // a face at least this big = close = sitting
+    // Sujood/clear lines are set by calibration: a fraction of your standing view.
+    // (In the first recording standing was ~0.9, sujood plateaued at 0.43–0.50, ruku stayed ~0.85+.)
+    var blockK = 0.70f           // sujood = view below 70% of your standing view…
+    var clearK = 0.85f           // …and back up above 85% of it
+    var blockedBelow = 0.62f; private set
+    var clearAbove = 0.78f; private set
+    var sitRatio = 1.6f          // face this many times bigger than when standing = sitting
+    var faceRecentMs = 500L      // a face seen this recently means you're not in sujood (ruku)
+    var sitAlertMs = 2000L       // sitting this long after rak'ah 1 or 3 → vibrate
 
     var expectedRakahs = 4
     var listener: Listener? = null
@@ -38,21 +48,21 @@ class SujoodTracker {
     var sittingNow = false; private set
     var watchingSit = false; private set
 
+    /** Face size while standing, learned at the start of each prayer. */
+    var standFace = 0.11f; private set
+    var standView = 0.9f; private set
+    var calibrated = false; private set
+
     val completedRakahs get() = sujoodCount / 2
     val done get() = completedRakahs >= expectedRakahs
     /** Rak'ah number to show (1-based), capped at the prayer's total. */
     val currentRakah get() = minOf(completedRakahs + 1, expectedRakahs)
-    /**
-     * Rak'ahs after which you were seen standing up again. The number on screen only
-     * moves on when you stand, so sitting after rak'ah 3 still shows ٣, not ٤.
-     * The last rak'ah shows as soon as its second sujood is done.
-     */
+    /** Rak'ahs after which you were seen standing again (kept for the recordings). */
     var confirmedRakahs = 0; private set
-    // Shown right away when you come up from the 2nd sujood (no waiting to stand).
-    // confirmedRakahs is still tracked, for the recordings.
+    /** Shown right away when you come up from the 2nd sujood. */
     val displayRakah get() = currentRakah
 
-    /** Nothing is counted until you have stood clear of the phone after placing it. */
+    /** Nothing is counted until you have stood clear of the phone and been calibrated. */
     var armed = false; private set
 
     // View-similarity history for the test-mode graph.
@@ -65,6 +75,10 @@ class SujoodTracker {
     private var sittingSince = -1L
     private var clearSince = -1L
     private var standSince = -1L
+    private var lastFaceAt = -1L
+    private var calibStart = -1L
+    private val calibFaces = ArrayList<Float>()
+    private val calibViews = ArrayList<Float>()
 
     fun reset() {
         state = State.UP; sujoodCount = 0; confirmedRakahs = 0; pendingSince = -1L
@@ -72,8 +86,11 @@ class SujoodTracker {
         disarm()
     }
 
-    /** Called when the phone is (re)placed: wait until you stand clear again. */
-    fun disarm() { armed = false; clearSince = -1L; if (state == State.DOWN) state = State.UP }
+    /** Called when the phone is (re)placed: wait until you stand clear, then calibrate again. */
+    fun disarm() {
+        armed = false; calibrated = false; clearSince = -1L; calibStart = -1L; calibFaces.clear(); calibViews.clear()
+        if (state == State.DOWN) state = State.UP
+    }
 
     /** Manual correction: +1 rak'ah. */
     fun adjustRakah(delta: Int) {
@@ -82,44 +99,47 @@ class SujoodTracker {
         watchingSit = false
     }
 
+    private fun isSitting() = face > 0f && face >= maxOf(standFace * sitRatio, 0.15f)
+    private fun isStanding() = view > 0.75f && (face == 0f || face < standFace * 1.35f)
+
+    /** Test mode: nudge the sujood line by hand. */
+    fun nudgeBlock(d: Float) { blockK = (blockK + d).coerceIn(0.3f, 0.95f); blockedBelow = standView * blockK }
+
     fun process(t: Long, viewSim: Float, faceFrac: Float) {
         face = faceFrac
+        if (faceFrac > 0f) lastFaceAt = t
         if (viewSim.isNaN()) return
         view = view * 0.5f + viewSim * 0.5f
         history[historyPos] = view
         historyPos = (historyPos + 1) % history.size
-        val faceVisible = faceFrac > 0f
 
-        // Standing clear = view open and no close face.
-        val standingNow = view > 0.75f && face < sitFace
-        if (!armed) {
-            if (standingNow) { if (clearSince < 0) clearSince = t; if (t - clearSince >= 1500) armed = true }
-            else clearSince = -1
-            return
-        }
+        if (!armed) { calibrate(t); return }
+
+        sittingNow = isSitting()
+        val faceRecent = lastFaceAt >= 0 && t - lastFaceAt < faceRecentMs
+
         if (state == State.UP && confirmedRakahs < completedRakahs && !done) {
-            if (standingNow) {
+            if (isStanding()) {
                 if (standSince < 0) standSince = t
-                if (t - standSince >= 1200) confirmedRakahs = completedRakahs
+                if (t - standSince >= 800) { confirmedRakahs = completedRakahs; standSince = -1 }
             } else standSince = -1
         }
 
         when (state) {
             State.UP -> {
-                val down = view < blockedBelow && !faceVisible
+                val down = view < blockedBelow && !faceRecent
                 if (down) {
                     if (pendingSince < 0) pendingSince = t
                     if (t - pendingSince >= 400) {
                         state = State.DOWN; downSince = pendingSince; pendingSince = -1
                         watchingSit = false
-                        // A new sujood means you must have stood up in between.
-                        confirmedRakahs = completedRakahs
+                        confirmedRakahs = completedRakahs     // a new sujood means you stood in between
                     }
                 } else pendingSince = -1
                 updateSitWatch(t)
             }
             State.DOWN -> {
-                val up = view > clearAbove || faceVisible
+                val up = view > clearAbove || face > 0f
                 if (up) {
                     if (pendingSince < 0) pendingSince = t
                     if (t - pendingSince >= 300) {
@@ -129,6 +149,32 @@ class SujoodTracker {
                     }
                 } else pendingSince = -1
             }
+        }
+    }
+
+    /**
+     * Before counting: wait until you stand clear of the phone (1.5 s), then watch you
+     * standing for 2.5 s and remember your face size. If no face is seen while standing,
+     * keep the default.
+     */
+    private fun calibrate(t: Long) {
+        val clear = view > 0.75f
+        if (calibStart < 0) {
+            if (clear) { if (clearSince < 0) clearSince = t; if (t - clearSince >= 1500) calibStart = t }
+            else clearSince = -1
+            return
+        }
+        if (!clear) { calibStart = -1; clearSince = -1; calibFaces.clear(); calibViews.clear(); return }   // moved: start over
+        if (face > 0f) calibFaces.add(face)
+        calibViews.add(view)
+        if (t - calibStart >= 2500) {
+            val fromFace = calibFaces.size >= 4
+            if (fromFace) standFace = calibFaces.sorted()[calibFaces.size / 2]
+            standView = calibViews.sorted()[calibViews.size / 2]
+            blockedBelow = standView * blockK
+            clearAbove = standView * clearK
+            calibrated = true; armed = true
+            listener?.onCalibrated(standFace, fromFace)
         }
     }
 
@@ -142,14 +188,13 @@ class SujoodTracker {
         }
     }
 
-    /** After rak'ah 1 or 3 you should stand up. Still sitting after 5 s → alert. */
+    /** After rak'ah 1 or 3 you should stand up. Sitting for sitAlertMs → alert right away. */
     private fun updateSitWatch(t: Long) {
-        sittingNow = face >= sitFace || (view < sitView && view >= blockedBelow)
         if (!watchingSit) return
-        if (t - sitWatchStart > 15_000) { watchingSit = false; return }
+        if (t - sitWatchStart > 12_000 || confirmedRakahs >= completedRakahs) { watchingSit = false; return }
         if (sittingNow) {
             if (sittingSince < 0) sittingSince = t
-            if (t - sittingSince >= 5000) { watchingSit = false; listener?.onUnexpectedSit() }
+            if (t - sittingSince >= sitAlertMs) { watchingSit = false; listener?.onUnexpectedSit() }
         } else sittingSince = -1
     }
 }
