@@ -10,6 +10,10 @@
 </p>
 
 <p align="center">
+  <img src="docs/demo.gif" width="300" alt="The number changes from ١ to ٤: each one breaks into particles that gather into the next">
+</p>
+
+<p align="center">
   <img src="docs/screenshots/night-blue.png" width="220" alt="Night blue theme showing rak'ah ١ during Isha">
   <img src="docs/screenshots/purple.png" width="220" alt="Purple theme">
   <img src="docs/screenshots/amber.png" width="220" alt="Amber theme">

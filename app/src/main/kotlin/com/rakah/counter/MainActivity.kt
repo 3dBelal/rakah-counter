@@ -3,6 +3,8 @@ package com.rakah.counter
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.RenderEffect
@@ -417,6 +419,23 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
         val v = getSystemService(VIBRATOR_SERVICE) as Vibrator
         if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(pattern, -1))
         else v.vibrate(pattern, -1)
+    }
+
+    /**
+     * Test builds only: lets a connected computer drive the screen for demos, e.g.
+     * adb shell am start -n com.rakah.counter/.MainActivity --es demo next
+     * ("next" = +1 rak'ah, "reset" = new prayer, "adhkar" = open the adhkar).
+     * Ignored completely in release builds.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!debuggable) return
+        when (intent.getStringExtra("demo")) {
+            "next" -> { tracker.adjustRakah(+1); view.invalidate() }
+            "reset" -> newSession()
+            "adhkar" -> openAdhkar()
+        }
     }
 
     override fun onDestroy() {
