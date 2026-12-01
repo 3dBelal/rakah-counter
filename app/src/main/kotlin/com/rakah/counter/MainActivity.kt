@@ -75,6 +75,9 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
     private var framesWithoutFace = 0
 
     private var recorder: BufferedWriter? = null
+    private val video by lazy { PrayerVideo(File(filesDir, "video")) }
+    /** Test builds record camera + tracking while praying (see PrayerVideo). */
+    private val videoOn get() = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0 && prefs.getBoolean("video", true)
     private var lastRec = 0L
 
     private val faceDetector by lazy {
@@ -82,6 +85,7 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
             FaceDetectorOptions.Builder()
                 .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
                 .setMinFaceSize(0.05f)
+                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)   // tracking points for the recordings
                 .build()
         )
     }
@@ -164,6 +168,8 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
         armed = false; flatSince = -1L
         matcher.learnRequested = true
         startRecording()
+        if (videoOn) video.start(SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + "-" + view.prayer.name, SystemClock.elapsedRealtime())
+        view.recording = video.active
         Log.i(tag, "session start prayer=${view.prayer} lat=$lat lng=$lng")
         view.invalidate()
     }
@@ -256,6 +262,9 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
         val grid = matcher.grid(y.buffer, proxy.width, proxy.height, y.rowStride, y.pixelStride)
         val sim = matcher.match(grid)
         val mean = grid.average().toFloat()
+        val jpeg = video.grab(y.buffer, proxy.width, proxy.height, y.rowStride, y.pixelStride, SystemClock.elapsedRealtime())
+        val sensorW = proxy.width
+        val baseRot = proxy.imageInfo.rotationDegrees
 
         val rot = (proxy.imageInfo.rotationDegrees + rotOffset) % 360
         val frameW = if (rot % 180 == 0) proxy.width else proxy.height
@@ -269,6 +278,8 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
                 if (f > 0f) framesWithoutFace = 0
                 else if (++framesWithoutFace >= 6) { framesWithoutFace = 0; rotOffset = (rotOffset + 90) % 360 }
                 onSample(sim, f, mean)   // runs on the main thread
+                if (jpeg != null) video.write(jpeg, SystemClock.elapsedRealtime(), rot, baseRot, sensorW,
+                    if (task.isSuccessful) task.result else emptyList(), tracker)
             }
     }
 
@@ -308,6 +319,7 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
     private fun recordEvent(e: String) {
         Log.i(tag, "EVENT $e")
         recorder?.let { runCatching { it.write("# ${SystemClock.elapsedRealtime()} $e"); it.newLine(); it.flush() } }
+        video.event(SystemClock.elapsedRealtime(), e)
     }
 
     // ---------------- Tracker events ----------------
@@ -342,6 +354,7 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
         super.onPause()
         sensorManager.unregisterListener(this)
         recorder?.let { runCatching { it.flush() } }
+        video.flush()
     }
 
     override fun onSensorChanged(e: SensorEvent) {
@@ -435,12 +448,15 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
             "next" -> { tracker.adjustRakah(+1); view.invalidate() }
             "reset" -> newSession()
             "adhkar" -> openAdhkar()
+            "video_on" -> { prefs.edit().putBoolean("video", true).apply(); newSession() }
+            "video_off" -> { prefs.edit().putBoolean("video", false).apply(); video.stop(); view.recording = false }
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
         runCatching { recorder?.close() }
+        video.stop()
         analysisExecutor.shutdown()
     }
 }

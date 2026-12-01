@@ -48,7 +48,9 @@ class SujoodTracker {
      * The last rak'ah shows as soon as its second sujood is done.
      */
     var confirmedRakahs = 0; private set
-    val displayRakah get() = if (done) expectedRakahs else minOf(confirmedRakahs + 1, expectedRakahs)
+    // Shown right away when you come up from the 2nd sujood (no waiting to stand).
+    // confirmedRakahs is still tracked, for the recordings.
+    val displayRakah get() = currentRakah
 
     /** Nothing is counted until you have stood clear of the phone after placing it. */
     var armed = false; private set

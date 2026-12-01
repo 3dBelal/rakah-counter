@@ -45,6 +45,7 @@ class CounterView(context: Context) : View(context) {
     var debugInfo = ""
     var brightness = 0.1f
     var sliderActive = false
+    var recording = false
 
     private val quranFont = runCatching { Typeface.createFromAsset(context.assets, "fonts/AmiriQuran.ttf") }.getOrNull() ?: Typeface.SERIF
     private val thuluthFont = runCatching { Typeface.createFromAsset(context.assets, "fonts/LaylaThuluth.ttf") }.getOrNull() ?: quranFont
@@ -258,6 +259,10 @@ class CounterView(context: Context) : View(context) {
         }
 
         drawSlider(canvas, w, h)
+        if (recording) {   // small dim red dot: this test build is recording
+            dotPaint.color = Color.rgb(110, 20, 20); dotPaint.strokeWidth = h * 0.008f
+            canvas.drawPoint(w * 0.06f, h * 0.035f, dotPaint)
+        }
         if (debug) drawDebug(canvas, t, w, h)
         postInvalidateOnAnimation()       // the background is always gently moving
     }
