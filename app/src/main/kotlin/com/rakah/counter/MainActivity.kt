@@ -454,6 +454,7 @@ class MainActivity : ComponentActivity(), SujoodTracker.Listener, SensorEventLis
             "reset" -> newSession()
             "adhkar" -> openAdhkar()
             "tash" -> { tracker.expectedRakahs = 4; tracker.demoTashahhud(); view.invalidate() }
+            "early" -> { tracker.expectedRakahs = 4; tracker.demoFirstSujoodOfRakah2(); view.invalidate() }
             "video_on" -> { prefs.edit().putBoolean("video", true).apply(); newSession() }
             "video_off" -> { prefs.edit().putBoolean("video", false).apply(); video.stop(); view.recording = false }
         }

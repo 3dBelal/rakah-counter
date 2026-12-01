@@ -71,6 +71,16 @@ class SujoodTracker {
      * keeps ٢ (with "التشهد" under it) until you are seen standing, then shows ٣.
      */
     val inTashahhud get() = state == State.UP && completedRakahs == 2 && expectedRakahs > 2 && confirmedRakahs < 2
+    /** Rak'ah k (1-based) ends with a tashahhud: the 2nd, and the last. */
+    private fun endsWithTashahhud(k: Int) = (k == 2 && expectedRakahs > 2) || k == expectedRakahs
+    /**
+     * Show "التشهد" early: from the moment you rise from the FIRST sujood of a rak'ah that
+     * ends with tashahhud (so you know before the second sujood), through the sitting,
+     * until you stand up (middle) or for the rest of the prayer (last).
+     */
+    val showTashahhud get() =
+        (sujoodCount % 2 == 1 && endsWithTashahhud(completedRakahs + 1)) || inTashahhud || done
+
     /** Shown right away when you come up from the 2nd sujood, except during the middle tashahhud. */
     val displayRakah get() = if (inTashahhud) 2 else currentRakah
 
@@ -113,6 +123,8 @@ class SujoodTracker {
 
     /** Test builds only (demo command): jump to the middle tashahhud after rak'ah 2. */
     fun demoTashahhud() { state = State.UP; sujoodCount = 4; confirmedRakahs = 1 }
+    /** Test builds only: rak'ah 2, risen from its first sujood. */
+    fun demoFirstSujoodOfRakah2() { state = State.UP; sujoodCount = 3; confirmedRakahs = 1 }
 
     /** Manual correction: +1 rak'ah. */
     fun adjustRakah(delta: Int) {

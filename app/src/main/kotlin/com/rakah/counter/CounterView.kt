@@ -338,7 +338,7 @@ class CounterView(context: Context) : View(context) {
         labelPaint.color = theme.label
         labelPaint.textSize = h * 0.06f
         canvas.drawText(prayer.label, w / 2, h * 0.13f, labelPaint)
-        drawTashahhud(canvas, t.inTashahhud || t.done, now)   // sitting for tashahhud: say so under the number
+        drawTashahhud(canvas, t.showTashahhud, now)   // sitting for tashahhud: say so under the number
         if (status.isNotEmpty()) {
             labelPaint.textSize = h * 0.026f
             canvas.drawText(status, w / 2, h * 0.85f, labelPaint)
@@ -383,35 +383,44 @@ class CounterView(context: Context) : View(context) {
         }
     }
 
+    /**
+     * A solid band of color coming in from outside the screen's edges. Its inner edge is
+     * soft (blurred) and, while waiting, slowly waves; there is no thin line anywhere.
+     */
     private fun glowEdges(c: Canvas, w: Float, h: Float, color: Int, alpha: Float, wave: Boolean, secs: Float) {
         if (alpha <= 0.01f) return
-        val m = w * 0.03f                                    // glow sits just inside the edge
-        val amp = if (wave) w * 0.045f else 0f               // big, slow waves
+        glowPaint.style = Paint.Style.FILL
+        glowPaint.color = color
+        // deep soft layer, then a denser layer closer to the border
+        bandLayer(c, w, h, depth = w * 0.13f, amp = if (wave) w * 0.05f else 0f, blurPx = w * 0.09f, alpha = alpha * 0.7f, secs = secs, phase = 0f)
+        bandLayer(c, w, h, depth = w * 0.06f, amp = if (wave) w * 0.03f else 0f, blurPx = w * 0.04f, alpha = alpha, secs = secs, phase = 1.7f)
+        glowPaint.maskFilter = null
+    }
+
+    private fun bandLayer(c: Canvas, w: Float, h: Float, depth: Float, amp: Float, blurPx: Float,
+                          alpha: Float, secs: Float, phase: Float) {
+        val pad = blurPx * 2                                  // outer edge well off-screen: solid at the border
         val per = 2 * (w + h)
-        val steps = 220
+        val steps = 200
         glowPath.reset()
-        for (i in 0..steps) {
+        glowPath.fillType = android.graphics.Path.FillType.EVEN_ODD
+        glowPath.addRect(-pad, -pad, w + pad, h + pad, android.graphics.Path.Direction.CW)
+        for (i in 0..steps) {                                 // inner, wavy edge of the band
             val s = per * i / steps
-            // point on the rectangle and its inward normal
-            val (x, y, nx, ny) = when {
-                s < w -> floatArrayOf(s, m, 0f, 1f)
-                s < w + h -> floatArrayOf(w - m, s - w, -1f, 0f)
-                s < 2 * w + h -> floatArrayOf(w - (s - w - h), h - m, 0f, -1f)
-                else -> floatArrayOf(m, h - (s - 2 * w - h), 1f, 0f)
-            }.let { listOf(it[0], it[1], it[2], it[3]) }
-            val off = amp * kotlin.math.sin(s / (w * 0.9f) * 6.2832f - secs * 0.9f)
-            val px = x + nx * off; val py = y + ny * off
+            val d = depth + amp * kotlin.math.sin(s / (w * 0.9f) * 6.2832f - secs * 0.9f + phase)
+            val px: Float; val py: Float
+            when {
+                s < w -> { px = s; py = d }
+                s < w + h -> { px = w - d; py = s - w }
+                s < 2 * w + h -> { px = w - (s - w - h); py = h - d }
+                else -> { px = d; py = h - (s - 2 * w - h) }
+            }
             if (i == 0) glowPath.moveTo(px, py) else glowPath.lineTo(px, py)
         }
         glowPath.close()
-        // wide soft halo + thinner brighter core
-        glowPaint.color = color; glowPaint.alpha = (alpha * 255).toInt().coerceIn(0, 255)
-        glowPaint.strokeWidth = w * 0.16f; glowPaint.maskFilter = blur(w * 0.11f)   // wide soft halo reaching well in
+        glowPaint.alpha = (alpha * 255).toInt().coerceIn(0, 255)
+        glowPaint.maskFilter = blur(blurPx)
         c.drawPath(glowPath, glowPaint)
-        glowPaint.alpha = (alpha * 0.8f * 255).toInt().coerceIn(0, 255)
-        glowPaint.strokeWidth = w * 0.03f; glowPaint.maskFilter = blur(w * 0.025f)
-        c.drawPath(glowPath, glowPaint)
-        glowPaint.maskFilter = null
     }
 
     private fun drawSlider(canvas: Canvas, w: Float, h: Float) {
